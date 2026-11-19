@@ -30,6 +30,7 @@ These run from anywhere in the window unless an overlay is open.
 | ⌘C | Copies the focused pane's selection. With no selection it does nothing, and it never sends ^C. |
 | ⌘V | Pastes the pasteboard's text into the focused pane as one PASTE (bracketed when the program enabled bracketed paste); an image on the pasteboard is saved and its path typed (`docs/terminal.md`, **Dropped files**). |
 | ⌘F | Opens the find bar over the focused pane's scrollback. |
+| ⌘⇧W | Closes the focused pane. An exited or lost pane closes at once (`pane.close`); a live one asks first, and "Close and stop" stops its process with `pane.close {kill:true}`. A tab whose last pane closes is deleted. |
 | ⌘⇧A | Opens the palette on the account rows: "Switch Claude account to …" for each account signed in to before, "Sign in to another Claude account" and "Sign in to another Codex account"; while a sign-in is open, "Go to the … sign-in" instead. The top bar's account chips do the same. When plyd could read neither sign-in it only says so. |
 
 ## Window
@@ -43,9 +44,9 @@ GPUI key bindings and the app menu:
 | ⌘M | Minimizes the window. |
 | ⌘W | Closes the window; closing the last one quits the app. Sessions keep running. |
 
-There is no key to close a pane, resume a lost one, open settings or show the
-plan usage: plyd offers `pane.close`, `pane.resume`, `settings.set` and
-`usage.get`, and the app does not offer them yet.
+There is no key to resume a lost pane, open settings or show the plan usage:
+plyd offers `pane.resume`, `settings.set` and `usage.get`, and the app does not
+offer them yet.
 
 ## The mouse
 
@@ -108,6 +109,7 @@ A click outside the card closes it.
 | Overlay | Keys |
 |---|---|
 | New pane, New tab (⌘N, ⌘T) | Tab / ⇧Tab move between the fields: the CLI, Directory, Browse…, for Claude Code the worktree switch and its name, for an agent the first prompt, then Cancel and Open · ←→ choose the CLI, or 1 Claude Code, 2 Codex, 3 Shell, while the CLI field has focus · typing in Directory opens its suggestion list, ↓ opens it too: ↑↓ move, wrapping, and ⏎ takes the highlighted folder into the field · Space or ⏎ toggles the worktree switch or presses a button (Browse… opens the macOS folder picker) · ⏎ in the prompt starts a new line · ⌘V pastes into the focused field · ⌘⏎ opens the pane, with the Directory field as it reads · esc closes the list when it is open, else cancels |
+| Close pane (⌘⇧W) | ⏎ closes the pane and stops its process · esc cancels |
 | Account palette (⌘⇧A) | It opens on the query "account" · type to filter the rows · ↑↓ move, wrapping · ⏎ run · esc close |
 
 **The Directory field searches** (Ruling R57). Its list shows at most eight

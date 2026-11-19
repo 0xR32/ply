@@ -135,7 +135,7 @@ crates/app/src       (binary `ply`)
 ├── select.rs        selection, copy text, word and line picks, find, http(s) links under the pointer
 ├── keys.rs          GPUI keystrokes → C2 KEY frames
 ├── chrome.rs        the palette and type scale, top bar, tab pills, pane frame and header, status chips, find bar
-├── forms.rs         the ⌘N / ⌘T new-pane form, the ⌘⇧A account palette, the Claude and Codex account chips
+├── forms.rs         the ⌘N / ⌘T new-pane form, the ⌘⇧A account palette, the ⌘⇧W close confirmation, the Claude and Codex account chips
 ├── dirs.rs          the new-pane form's folder suggestions: recents, the bounded repository scan, path completion
 ├── field.rs         a one-value text field with a caret
 ├── drop.rs          dropped files and pasted images typed as escaped paths; staged drops kept, then released

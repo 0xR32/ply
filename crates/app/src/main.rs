@@ -974,6 +974,9 @@ impl Workspace {
             Event::PaneRemoved(e) => {
                 drop::release(e.pane_id, u64::MAX);
                 self.turn_started.remove(&e.pane_id);
+                if matches!(self.overlay, Some(forms::Overlay::Close(id)) if id == e.pane_id) {
+                    self.overlay = None;
+                }
                 return true;
             }
             Event::CodexChanged(e) => {
@@ -1063,9 +1066,7 @@ impl Workspace {
     }
 
     fn show_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
-        let Some(ids) = self.tabs.get(idx).cloned() else {
-            return;
-        };
+        let ids = self.tabs.get(idx).cloned().unwrap_or_default();
         let mut old: HashMap<u64, Entity<PaneView>> = self
             .panes
             .drain(..)
@@ -1164,6 +1165,7 @@ impl Workspace {
                 "n" => self.open_new_pane(forms::Target::Pane, cx),
                 "t" => self.open_new_pane(forms::Target::Tab, cx),
                 "a" if shift => self.open_accounts(cx),
+                "w" if shift => self.close_focused(cx),
                 "enter" => {
                     if let Some(z) = self.tab_zoomed.get_mut(self.active) {
                         *z = !*z;

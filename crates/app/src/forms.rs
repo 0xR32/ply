@@ -1,4 +1,4 @@
-//! The ⌘N / ⌘T new-pane form and the ⌘⇧A account palette, as `features/new-pane` and `features/palette` do them.
+//! The ⌘N / ⌘T new-pane form, the ⌘⇧A account palette and the ⌘⇧W close confirmation.
 
 use std::path::Path;
 
@@ -6,10 +6,11 @@ use gpui::{
     Context, Div, MouseButton, MouseDownEvent, PathPromptOptions, deferred, div, prelude::*, px,
 };
 use ply_proto::control::{
-    AccountSwitchParams, Call, PaneCreateParams, SessionListParams, WorkspaceRef, WorktreeOption,
+    AccountSwitchParams, Call, Empty, PaneCloseParams, PaneCreateParams, SessionListParams,
+    WorkspaceRef, WorktreeOption,
 };
 use ply_proto::pane::{
-    ClaudeAccount, ClaudeAccounts, Cli, CodexAccount, CodexAccounts, Pane, Session,
+    ClaudeAccount, ClaudeAccounts, Cli, CodexAccount, CodexAccounts, Pane, PaneStatus, Session,
 };
 
 use crate::chrome::{
@@ -92,6 +93,7 @@ pub struct Palette {
 pub enum Overlay {
     NewPane(NewPane),
     Palette(Palette),
+    Close(u64),
 }
 
 enum Run {
@@ -412,6 +414,54 @@ impl Workspace {
         cx.notify();
     }
 
+    /// ⌘⇧W: an exited or lost pane closes at once; a live one asks first, since closing it stops its process.
+    pub fn close_focused(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .panes
+            .get(self.focused)
+            .map(|p| p.read(cx).conn.pane_id)
+        else {
+            return;
+        };
+        let ended = self
+            .infos
+            .get(&id)
+            .is_some_and(|p| matches!(p.status, PaneStatus::Exited | PaneStatus::Lost));
+        if ended {
+            self.close_pane(id, false, cx);
+        } else {
+            self.overlay = Some(Overlay::Close(id));
+            cx.notify();
+        }
+    }
+
+    /// `pane.close`; plyd's `pane.removed` then reloads the tabs.
+    fn close_pane(&mut self, id: u64, kill: bool, cx: &mut Context<Self>) {
+        self.overlay = None;
+        cx.notify();
+        let Some(sock) = self.control.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let r: Result<Empty, String> = cx
+                .background_executor()
+                .spawn(async move {
+                    control::request(
+                        &sock,
+                        Call::PaneClose(PaneCloseParams { pane_id: id, kill }),
+                    )
+                })
+                .await;
+            if let Err(e) = r {
+                tracing::warn!(pane_id = id, error = %e, "pane.close failed");
+                let _ = this.update(cx, |w, cx| {
+                    w.notice(format!("Closing the pane failed: {e}"), cx)
+                });
+            }
+        })
+        .detach();
+    }
+
     /// `account.list` and `codex.account`; a failure hides that CLI's chip and rows, as the app does.
     pub fn load_accounts(&mut self, cx: &mut Context<Self>) {
         let Some(sock) = self.control.clone() else {
@@ -683,6 +733,14 @@ impl Workspace {
                     p.selected = 0;
                 }
             }
+            Some(Overlay::Close(id)) => {
+                if key == "enter" {
+                    let id = *id;
+                    return self.close_pane(id, true, cx);
+                } else if key == "escape" {
+                    self.overlay = None;
+                }
+            }
             None => {}
         }
         cx.notify();
@@ -692,6 +750,7 @@ impl Workspace {
         let card = match self.overlay.as_ref()? {
             Overlay::NewPane(f) => self.new_pane_card(s, f, cx),
             Overlay::Palette(p) => self.palette_card(s, p, cx),
+            Overlay::Close(id) => self.close_card(s, *id, cx),
         };
         Some(
             div()
@@ -851,7 +910,8 @@ impl Workspace {
         }
     }
 
-    fn button(s: Scale, words: &str, focused: bool, primary: bool) -> Div {
+    /// A form button; `filled` gives a primary one its fill colour and key cap.
+    fn button(s: Scale, words: &str, focused: bool, filled: Option<(u32, &str)>) -> Div {
         let b = div()
             .h(s.z(34.0))
             .px(s.z(14.0))
@@ -862,13 +922,13 @@ impl Workspace {
             .border_1()
             .border_color(if focused {
                 ca(ACCENT, 0.80)
-            } else if primary {
+            } else if filled.is_some() {
                 ca(ACCENT, 0.0)
             } else {
                 white(0.08)
             });
-        if primary {
-            b.bg(c(ACCENT))
+        if let Some((fill, key)) = filled {
+            b.bg(c(fill))
                 .child(text(
                     s,
                     Type::Body,
@@ -885,7 +945,14 @@ impl Workspace {
                         .bg(ca(0x0A0B10, 0.14))
                         .flex()
                         .items_center()
-                        .child(text(s, Type::Key, 500.0, c(0x0A0B10), true, "⌘⏎")),
+                        .child(text(
+                            s,
+                            Type::Key,
+                            500.0,
+                            c(0x0A0B10),
+                            true,
+                            key.to_string(),
+                        )),
                 )
         } else {
             b.bg(white(0.04)).child(text(
@@ -897,6 +964,62 @@ impl Workspace {
                 words.to_string(),
             ))
         }
+    }
+
+    fn close_card(&self, s: Scale, id: u64, cx: &mut Context<Self>) -> Div {
+        let (cli, cwd, name) = match self.infos.get(&id) {
+            Some(p) => (
+                cli_name(p.cli),
+                dirs::tilde(&p.cwd),
+                p.project.clone().unwrap_or_else(|| cli_name(p.cli).into()),
+            ),
+            None => ("It", "its directory".into(), format!("pane {id}")),
+        };
+        let buttons = div()
+            .mt(s.z(10.0))
+            .flex()
+            .justify_end()
+            .gap(s.z(8.0))
+            .child(Self::button(s, "Cancel", false, None).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|w, _: &MouseDownEvent, _, cx| {
+                    w.overlay = None;
+                    cx.notify();
+                }),
+            ))
+            .child(
+                Self::button(s, "Close and stop", false, Some((RED, "⏎"))).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |w, _: &MouseDownEvent, _, cx| w.close_pane(id, true, cx)),
+                ),
+            );
+        Self::card(s, 460.0).child(
+            div()
+                .pt(s.z(18.0))
+                .pb(s.z(16.0))
+                .pl(s.z(20.0))
+                .pr(s.z(16.0))
+                .flex()
+                .flex_col()
+                .gap(s.z(8.0))
+                .child(text(
+                    s,
+                    Type::Wordmark,
+                    600.0,
+                    c(TEXT),
+                    false,
+                    format!("Close pane {} · {name}?", self.focused + 1),
+                ))
+                .child(text(
+                    s,
+                    Type::Small,
+                    400.0,
+                    c(TEXT3),
+                    false,
+                    format!("{cli} is still running in {cwd}. Closing stops it."),
+                ))
+                .child(buttons),
+        )
     }
 
     fn new_pane_card(&self, s: Scale, f: &NewPane, cx: &mut Context<Self>) -> Div {
@@ -1106,7 +1229,7 @@ impl Workspace {
                             .children(list),
                     )
                     .child(
-                        Self::button(s, "Browse…", f.focus == Slot::Browse, false)
+                        Self::button(s, "Browse…", f.focus == Slot::Browse, None)
                             .h(s.z(36.0))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -1279,7 +1402,7 @@ impl Workspace {
             .border_color(white(0.07))
             .child(div().flex_1().min_w(px(0.0)).overflow_hidden().child(info))
             .child(
-                Self::button(s, "Cancel", f.focus == Slot::Cancel, false).on_mouse_down(
+                Self::button(s, "Cancel", f.focus == Slot::Cancel, None).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|w, _: &MouseDownEvent, _, cx| {
                         w.overlay = None;
@@ -1288,10 +1411,11 @@ impl Workspace {
                 ),
             )
             .child(
-                Self::button(s, open_words, f.focus == Slot::Open, true).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|w, _: &MouseDownEvent, _, cx| w.submit_new_pane(cx)),
-                ),
+                Self::button(s, open_words, f.focus == Slot::Open, Some((ACCENT, "⌘⏎")))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|w, _: &MouseDownEvent, _, cx| w.submit_new_pane(cx)),
+                    ),
             );
 
         Self::card(s, 560.0)
