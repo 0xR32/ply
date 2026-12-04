@@ -2,14 +2,14 @@
 
 How a pane's bytes become the rows on screen, and how keys get back. plyd owns
 the pty and emulates it with libghostty-vt; the app receives decoded rows over
-C2 and paints them with GPUI. Raw pty output never reaches the app (INV-2),
+C2 and draws them with CoreText. Raw pty output never reaches the app (INV-2),
 and the app never mirrors terminal modes: it sends what the user did, and plyd
 encodes it against the pane's live state.
 
 ```
 child ──pty──► reader thread ──► pane task: Engine.write ──► dirty rows ──► DeltaBuilder ──C2──►
                                    │ replies (DA, DSR, OSC 10/11 …) ─► pty writer thread
-conn.rs reader thread ──► ply_term::Replica ──► paint.rs: quads and shaped lines ──► GPUI
+DataConnection thread ──► Replica ──► TerminalView: rects and grid-snapped glyphs ──► CoreText
 keys, mouse, paste, focus ──C2──► encode_input (against the live modes) ──► pty writer thread
 ```
 
@@ -238,9 +238,9 @@ installs no clipboard-read callback.
 
 ## The view
 
-The app side lives in `crates/app/src`: `conn.rs` (the connection), `paint.rs`
-(the terminal element), `select.rs`, `keys.rs`, `drop.rs` and `PaneView` in
-`main.rs`.
+The app is the Swift package in `macos/`: `PlyKit` holds the protocol side
+(`DataConnection.swift`, `Replica.swift`, `Selection.swift`, `Drops.swift`) and
+`PlyUI` the view (`TerminalView.swift`, `Keys.swift`, `PaneController.swift`).
 
 **Which panes attach.** Only the active tab's panes have a view, laid out by
 count (Ruling R56): one fills the tab, two and three are equal full-height
@@ -250,11 +250,12 @@ detaches the panes the new tab does not hold and attaches its own, each
 answered with a Snapshot. Hidden panes keep running and emulating in plyd;
 their status keeps arriving over C1.
 
-**The connection** (`conn.rs`). A view attaches when it is first laid out: a
-thread of its own (`c2-pane-<id>`) connects to `run/data.sock`, sends ATTACH
-with the grid and cell size, and reads frames into the pane's
-`ply_term::Replica` (`crates/term/src/replica.rs`), the strict decoder the
-tests use too, behind a mutex, so decoding never runs on the UI thread. It acks
+**The connection** (`DataConnection.swift`). A view attaches when it is first
+laid out: a thread of its own (`c2-pane-<id>`) connects to `run/data.sock`,
+sends ATTACH with the grid and cell size, and reads frames into the pane's
+`Replica`, a Swift port of `ply_term::Replica` (`crates/term/src/replica.rs`)
+held to the same golden frames, behind a lock, so decoding never runs on the
+main thread. It acks
 every Snapshot and Delta, keeps TITLE and EXIT, and wakes the view only when the
 view has painted since the last wake, so a burst of Deltas costs one repaint
 and an idle pane costs nothing. A dropped connection or a bad frame re-attaches
@@ -267,41 +268,51 @@ not reach the pasteboard.
 **Size.** Every layout measures the pane's body and sends the whole cells that
 fit: ATTACH the first time, RESIZE when the grid or the cell changes. The cell
 is Geist Mono's: the advance of `m` at the text size wide, and round(1.3 × size)
-high; ATTACH and RESIZE carry it rounded to whole pixels. The app embeds Geist
-and Geist Mono (`crates/app/assets/fonts/`, SIL OFL) and registers them at
-startup, so nothing has to be installed; should that fail, the system fonts
-stand in.
+high; ATTACH and RESIZE carry it rounded to whole pixels. The bundle carries
+Geist Mono (`macos/assets/fonts/`, SIL OFL) in `Resources/Fonts` and the
+app registers it at startup, so nothing has to be installed; should that fail,
+Menlo stands in. Geist Mono has no italic, so italic is the upright face
+slanted. The chrome uses the system font.
 
-**Painting** (`paint.rs`). Each frame of a pane paints its rows from the
+**Painting** (`TerminalView.swift`). Each draw paints the pane's rows from the
 replica: the live screen, or the view from an absolute line when scrolled back,
 asking for a missing page of scrollback (one request in flight, at most
-`MAX_HISTORY_ROWS` lines). Per row, runs of cells with a background other than
-the default become one quad each; text becomes one shaped line per run of cells
-of one style, every glyph snapped to the cell grid (GPUI's `shape_line` with the
-cell width), so a fallback glyph cannot drift the columns after it; a wide
-character or a grapheme cluster gets a run of its own, and trailing blank cells
-are not drawn. Colours resolve through `ply_term::Palette`, built from the
-theme the app derives from the accent (`theme_for`) and sends with `theme.set`.
+`MAX_HISTORY_ROWS` lines). The rows are copied out under the lock and drawn
+after it. A row is shaped once per content generation and cached: runs of cells
+with a background other than the default become one rectangle each, and the
+row's text is one CoreText line (ligatures off) whose glyphs are then moved to
+their cells' columns, so a fallback glyph, a wide character or a grapheme
+cluster cannot drift the columns after it; trailing blank cells are not drawn.
+Colours resolve through the palette built from the theme the app derives from
+the accent (`themeFor`, a port of `theme_for`) and sends with `theme.set`.
 Inverse swaps fg and bg, faint blends fg halfway into bg, invisible paints fg in
 bg; bold is semibold; italic, underline (curly drawn wavy, the others straight,
 in the underline colour) and strikethrough are drawn; overline and blink are
 not. The selection is painted in the theme's selection colour behind the text,
 and a ⌘-hovered link is underlined in the cursor colour.
 
-**The cursor** is a block (85 % opaque), a bar or an underline in the cursor
-colour; an unfocused pane draws a hollow block. It shows while it is visible and
+**The cursor** is a block (85 % opaque, its character redrawn in the theme's
+cursor-text colour), a bar, an underline or a hollow block, as the program asks,
+in the cursor colour; an unfocused pane, or any pane while the window is not
+key, draws a hollow block. It shows while it is visible and
 the program has DECTCEM on, and blinks at 530 ms while the pane has focus and
 the program asked for a blinking cursor.
 
-**The header and frame** (`chrome.rs`) show the pane's position, project,
-branch, plan progress, CLI and model, how far back the view is scrolled, and a
-status chip (Starting, Running, Needs you, Done, Your turn, Exited n, Lost, or
-the shell's name for a shell); the frame glows amber while the pane needs you.
+**The header** (`Views.swift`) shows the pane's position, project, branch and
+worktree, how far back the view is scrolled (a click returns to the live
+screen), plan progress, CLI and model, and a status badge (Starting, Running,
+Needs you, Done, Your turn, Exited n, Lost, or the shell's name for a shell).
+Each pane is a card with rounded corners (concentric with the window's on
+macOS 26) and a hairline edge, 6 pt from its neighbours and the window's edges
+on the bar's colour; with more than one pane the focused one has a 2 pt accent
+border instead, and a pane that needs you an amber one. The top bar is 38 pt,
+with the window buttons moved to its middle; tabs share one width, 150 pt
+shrinking to 72 pt when the bar fills, with a separator between two unselected.
 A TITLE names the pane while plyd's record has no title.
 
 ## Selection, clipboard, scrollback and search
 
-These are ply's own, done in the app against the replica (`select.rs`).
+These are ply's own, done in the app against the replica (`Selection.swift`).
 
 **Selection.** Dragging with the primary button selects by cell; a double click
 by word (letters, digits and `_-./~:@%+#`), a triple click by line; ⇧-click
@@ -322,7 +333,7 @@ read the pasteboard.
 **Dropped files.** Files dropped on a pane are typed the way Ghostty, iTerm2
 and Terminal.app type them: each path with its shell metacharacters (space, tab
 and `\()[]{}<>"'` `` ` `` `!#$&;|*?`) backslash-escaped, joined by one space
-with none after, as one PASTE frame (`drop.rs`); the pane becomes the focused
+with none after, as one PASTE frame (`Drops.swift`); the pane becomes the focused
 one. Claude Code strips the escapes and turns a pasted image path (png, jpeg,
 gif, webp) into its own `[Image #N]`; ply types the path and never reads the
 file.
@@ -332,7 +343,7 @@ file.
 soon as the drag ends; Claude Code reads a pasted image asynchronously, finds it
 gone and drops it without a word ([anthropics/claude-code#80980], in every
 terminal). So a dropped path under `/TemporaryItems/` is kept first:
-`keep_dropped` hard-links it (or copies it, when a link fails) into a fresh
+`keepDropped` hard-links it (or copies it, when a link fails) into a fresh
 folder in `ply-drops` (`docs/configuration.md`) under its own name, in the drop
 handler itself, and that path is typed instead; a real thumbnail drag logs
 `kept a dropped file its source deletes when the drag ends`. A staged file that
@@ -356,7 +367,7 @@ a key press or a paste returns to the live screen. On the alternate screen
 without mouse reporting the wheel sends arrow keys instead; with reporting on it
 goes to the program as buttons 4 and 5, at most ten steps per event.
 
-**Search.** ⌘F opens a find bar over the pane and fetches the whole scrollback,
+**Search.** ⌘F opens a find bar (a search field) under the pane's header and fetches the whole scrollback,
 a page at a time. Matching is a case-insensitive substring search over the
 screen and the fetched lines, redone as lines and pages arrive; the bar shows
 the current match and the count, starts at the newest match, ↑ and ⏎ step to
@@ -365,7 +376,7 @@ view. Esc closes it. Keys typed into it never reach the pty. (The engine's own
 `search` is not used by the app.)
 
 **Links.** ⌘-click on an http or https URL opens it in the default browser
-through `/usr/bin/open -u` (`link_at` in `select.rs`). A URL is found in the
+through `NSWorkspace` (`linkAt` in `Selection.swift`). A URL is found in the
 text of the soft-wrapped line under the pointer, so one the terminal wrapped
 opens whole; one the program broke with a newline opens only up to the break.
 Sentence punctuation and a `)` or `]` with no opening partner at its end are
@@ -378,22 +389,26 @@ hand; the underline follows the mouse moves. OSC 8 hyperlinks are not read:
 panes run with `TERM=xterm-256color` and no `TERM_PROGRAM`, so neither CLI sends
 them.
 
-**IME** is not implemented: every KEY frame carries `composing` 0 and the text
-GPUI reports for the key, so dead keys and CJK composition do not work in a
-pane.
+**IME.** The view is an `NSTextInputClient`: while an input method composes
+(a dead key, CJK), the marked text is drawn at the cursor, underlined, and
+nothing is sent; the committed text goes out as one KEY frame with key 0 and
+that text. Every KEY frame carries `composing` 0.
 
 ## Input in the view
 
-`keys.rs` turns GPUI keystrokes into KEY frames:
+`Keys.swift` and the view's `keyDown` turn key events into KEY frames:
 
 - **⌘ chords never become KEY frames**; they belong to the app
   (`docs/keybindings.md`).
-- The physical key comes from GPUI's key name through a table of libghostty-vt
-  key codes (letters, digits, punctuation, Enter, Tab, Esc, Backspace, Delete,
-  Home, End, Page Up and Down, the arrows, F1–F25). A layout key with no code
-  (`ö`) is key 0 with its text.
-- Text is the character GPUI reports, dropped when it is a control character or
-  when Ctrl is held (plyd encodes Ctrl chords from the key). ⌥ and ⇧ are marked
+- The physical key comes from the macOS key code for the named keys (Enter and
+  keypad Enter, Tab, Esc, Backspace, Delete, Home, End, Page Up and Down, the
+  arrows, F1–F20) and from the layout's unmodified character for the rest,
+  through a table of libghostty-vt key codes (letters, digits, punctuation). A
+  layout key with no code (`ö`) is key 0 with its text.
+- Text is what the input system produced for the key (`interpretKeyEvents`),
+  dropped when it is a control character or when Ctrl is held (plyd encodes Ctrl
+  chords from the key). A key without ⌘ that AppKit would treat as a key
+  equivalent, such as ⌃⏎, still reaches the pane. ⌥ and ⇧ are marked
   consumed when they changed the key's character, so ⌥'s layout character is
   typed as text.
 - Presses and repeats are sent; releases are not.
@@ -430,13 +445,9 @@ one Snapshot (`crates/term/tests/memory.rs`, macOS `phys_footprint`):
 
 The test asserts at most 15 MB per pane after compression.
 
-The app's own numbers — CPU, frame stalls, memory and tab switches, measured
-against the React app it replaced — are in `docs/perf.md`. `ply --stats` logs a
-`frame stats` line every second to the app log: frames drawn, pane wakes, the
-time from a frame's render to its paint (p50, p99, max), the interval between
-painted frames, and the main thread's stalls, measured as the gaps of a 1 ms
-timer (p99, max, how many over 16.7 and 33.3 ms). A debug plyd streams the
-recorded agent output into live panes for such runs (`plyd --replay`,
+The Swift app has no frame counter yet; the GPUI app's numbers against the
+React app, both since deleted, are in `docs/perf.md`. A debug plyd streams the
+recorded agent output into live panes for load runs (`plyd --replay`,
 `crates/daemon/src/replay.rs`; `docs/development.md` shows the run).
 
 **P2**, key to the pty. plyd measures the part it owns itself: with
@@ -463,11 +474,14 @@ p99 and 509 µs max, and 21 / 34 / 62 / 78 µs while another pane streamed
   search, save and restore), `input.rs` (the key, ⇧⏎, ⌥, mouse, focus and paste
   rules, and the guards against undefined values), `memory.rs`.
 - `crates/ghostty-sys/tests/layout.rs`.
-- `crates/app/src/select.rs`: copy joins rows except after a soft wrap and
-  trims trailing blanks, a double click takes a word with path characters,
-  find is case-insensitive and oldest first, a link is found under the pointer
-  without its trailing punctuation and a soft-wrapped link opens whole;
-  `crates/app/src/drop.rs`: dropped paths are escaped as terminals type them.
+- `macos/Tests/PlyKitTests` (`swift test --package-path macos`): the C1 and C2 golden files
+  re-encode byte for byte and decode, Snapshots and Deltas build the replica;
+  `SelectionTests`: copy joins rows except after a soft wrap and trims trailing
+  blanks, a double click takes a word with path characters, find is
+  case-insensitive and oldest first, a link is found under the pointer without
+  its trailing punctuation and a soft-wrapped link opens whole; `DropsTests`:
+  dropped paths are escaped as terminals type them; `PlydTests`: a shell pane
+  in a sandboxed plyd runs typed input, resizes and reports its exit.
 - `crates/daemon/tests/lifecycle.rs`:
   `an_osc_11_query_is_answered_with_the_palette_background` and
   `a_shell_survives_detach_and_reattach_with_the_same_screen`.

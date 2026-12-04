@@ -268,7 +268,7 @@ pub struct TerminalTheme {
     pub selection_fg: Rgb,
 }
 
-/// Accent colour choice; `theme_for` in `crates/app/src/paint.rs` gives each its colour.
+/// Accent colour choice; `Accent.hex` in `macos/Sources/PlyKit/Palette.swift` gives each its colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccentName {

@@ -13,15 +13,7 @@ import {
 
 const ROOT = normalize(join(import.meta.dir, '..'));
 
-const PLY_CRATES = [
-  'ply-proto',
-  'ghostty-sys',
-  'ply-term',
-  'ply-agents',
-  'ply-daemon',
-  'ply-hook',
-  'ply-app',
-];
+const PLY_CRATES = ['ply-proto', 'ghostty-sys', 'ply-term', 'ply-agents', 'ply-daemon', 'ply-hook'];
 const IO_CRATES = ['tokio', 'async-std', 'mio', 'rusqlite', 'notify', 'rustix', 'libc', 'nix'];
 const HTTP_CRATES = [
   'reqwest',
@@ -340,19 +332,6 @@ export const LAYERS: Record<string, LayerRule> = {
     forbidden: ['gpui'],
   },
   'ply-hook': { onlyAllowed: ['serde_json'], allowedPly: [], forbidden: ['tokio'] },
-  'ply-app': {
-    onlyAllowed: [
-      'futures',
-      'gpui',
-      'serde',
-      'serde_json',
-      'tracing',
-      'tracing-appender',
-      'tracing-subscriber',
-    ],
-    allowedPly: ['ply-proto', 'ply-term'],
-    forbidden: ['tokio', 'ghostty-sys'],
-  },
 };
 
 /** A workspace crate as `cargo metadata` describes it, reduced to what the layer check reads. */

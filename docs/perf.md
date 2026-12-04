@@ -1,7 +1,8 @@
 # Performance and commissioning
 
 Everything after **The GPUI app against the React app** measured the React app on GPUIX, which was deleted on
-2026-11-11 together with its harness (`app/e2e/`); it is kept as that app's history.
+2026-11-11 together with its harness (`app/e2e/`); it is kept as that app's history. The GPUI app went on
+2026-12-04 for the Swift app in `macos/`, so its numbers below are history too.
 
 ## The GPUI app against the React app
 

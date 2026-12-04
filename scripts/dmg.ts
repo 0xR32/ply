@@ -118,32 +118,34 @@ function main(): void {
   for (const dir of [macos, join(contents, 'Resources')]) mkdirSync(dir, { recursive: true });
 
   step(
-    'the app, plyd and ply-hook (profile dist: fat LTO, one codegen unit; libghostty-vt ReleaseFast)',
-    [
-      'cargo',
-      'build',
-      '--profile',
-      'dist',
-      '--locked',
-      '-p',
-      'ply-app',
-      '-p',
-      'ply-daemon',
-      '-p',
-      'ply-hook',
-    ],
+    'plyd and ply-hook (profile dist: fat LTO, one codegen unit; libghostty-vt ReleaseFast)',
+    ['cargo', 'build', '--profile', 'dist', '--locked', '-p', 'ply-daemon', '-p', 'ply-hook'],
     { PLY_BUILD_ID: buildId },
   );
+  const swift = ['swift', 'build', '-c', 'release', '--package-path', join(ROOT, 'macos')];
+  step('the app (Swift, release)', swift);
+  const swiftBin = output([...swift, '--show-bin-path']).trim();
   const daemonVersion = output([join(ROOT, 'target', 'dist', 'plyd'), '--version']).trim();
   if (daemonVersion !== `plyd ${buildId}`) {
     throw new Error(`plyd says "${daemonVersion}", the app would say ${buildId}`);
   }
-  for (const bin of ['ply', 'plyd', 'ply-hook']) {
+  copyFileSync(join(swiftBin, 'ply'), join(macos, 'ply'));
+  for (const bin of ['plyd', 'ply-hook']) {
     copyFileSync(join(ROOT, 'target', 'dist', bin), join(macos, bin));
+  }
+  const fonts = join(contents, 'Resources', 'Fonts');
+  mkdirSync(fonts, { recursive: true });
+  for (const f of [
+    'GeistMono-Regular.ttf',
+    'GeistMono-Medium.ttf',
+    'GeistMono-SemiBold.ttf',
+    'OFL.txt',
+  ]) {
+    copyFileSync(join(ROOT, 'macos', 'assets', 'fonts', f), join(fonts, f));
   }
 
   copyFileSync(
-    join(ROOT, 'crates', 'app', 'assets', 'icon', 'ply.icns'),
+    join(ROOT, 'macos', 'assets', 'icon', 'ply.icns'),
     join(contents, 'Resources', 'ply.icns'),
   );
 

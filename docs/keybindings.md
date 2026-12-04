@@ -1,20 +1,21 @@
 # Keybindings
 
 Every key the app acts on, and every key it leaves to the terminal. The app
-owns only ⌘ chords; every other key goes to the focused pane's pty, unless an
-overlay or the pane's find bar is open. Both CLIs are driven from the keyboard —
+owns only ⌘ chords; every other key goes to the focused pane's pty, unless
+a sheet, an alert or the pane's find bar is open. Both CLIs are driven from the keyboard —
 Claude Code uses Esc, Esc Esc, Tab, ⇧Tab, Ctrl+A/B/C/D/J/K/R/T/V/W and
 ⌥B/F/D/Y/P; Codex uses Esc, ⇧Tab, most Ctrl letters, Ctrl+/ and Ctrl+] — so a
 binding without ⌘ would take a key away from them.
 
-The chords live in one place, `Workspace::key_down` in `crates/app/src/main.rs`.
-An open overlay takes every key in `overlay_key` (`crates/app/src/forms.rs`), and
-an open find bar the keys without ⌘ in `PaneView::find_key` (`main.rs`). The
-window's menu keys are GPUI key bindings set in `main`.
+Every chord is a menu-bar item (ply, File, Edit, View, Pane, Window), built in
+`menuBar` in `macos/Sources/PlyUI/App.swift`; the items act on the model in
+`AppModel.swift`. The open find bar's search field takes the keys without ⌘
+(`FindBar` in `Views.swift`), and the new-pane sheet, the close alert and the
+account menu are AppKit's own, with their own keys.
 
 ## Global
 
-These run from anywhere in the window unless an overlay is open.
+These run from anywhere in the window unless the new-pane sheet or the close alert is open (the menu items are disabled then).
 
 | Keys | What it does |
 |---|---|
@@ -26,16 +27,16 @@ These run from anywhere in the window unless an overlay is open.
 | ⌘← / ⌘→ / ⌘↑ / ⌘↓ | Focuses the spatially adjacent pane (Ruling R58): in columns ←/→ move and ↑/↓ do nothing; in the four-pane quadrants ←/→ move within the row and ↑/↓ within the column. No wrap-around. While zoomed, the zoom follows: the neighbour becomes the zoomed pane. |
 | ⌘⇧[ / ⌘⇧] | Previous / next tab, wrapping. |
 | ⌘⏎ | Zooms or unzooms the focused pane; the zoom is saved with the layout. |
-| ⌘= / ⌘- / ⌘0 | Text size up or down by 1 pt within 9.5–24.5, or back to 12.5. The chrome and the terminals scale together. The app starts at the stored `font_size` and does not store a change. |
+| ⌘= / ⌘- / ⌘0 | The terminals' text size up or down by 1 pt within 9.5–24.5, or back to 12.5. The chrome keeps the system size. The app starts at the stored `font_size` and does not store a change. |
 | ⌘C | Copies the focused pane's selection. With no selection it does nothing, and it never sends ^C. |
 | ⌘V | Pastes the pasteboard's text into the focused pane as one PASTE (bracketed when the program enabled bracketed paste); an image on the pasteboard is saved and its path typed (`docs/terminal.md`, **Dropped files**). |
-| ⌘F | Opens the find bar over the focused pane's scrollback. |
-| ⌘⇧W | Closes the focused pane. An exited or lost pane closes at once (`pane.close`); a live one asks first, and "Close and stop" stops its process with `pane.close {kill:true}`. A tab whose last pane closes is deleted. |
-| ⌘⇧A | Opens the palette on the account rows: "Switch Claude account to …" for each account signed in to before, "Sign in to another Claude account" and "Sign in to another Codex account"; while a sign-in is open, "Go to the … sign-in" instead. The top bar's account chips do the same. When plyd could read neither sign-in it only says so. |
+| ⌘F | Opens the find bar over the focused pane's scrollback, or puts the cursor back in it. |
+| ⌘⇧W | Closes the focused pane. An exited or lost pane closes at once (`pane.close`); a live one asks first in an alert, and "Close and Stop" stops its process with `pane.close {kill:true}`. A tab whose last pane closes is deleted. |
+| ⌘⇧A | Opens the account menu under the top bar: each CLI's current account (checked), "Switch to …" for each Claude account signed in to before, "Sign In to Another Claude Account…" and "Sign In to Another Codex Account…"; while a sign-in is open, "Go to the … Sign-in" instead. The top bar's account chips open the same menu. When plyd could read neither sign-in it only says so. |
 
 ## Window
 
-GPUI key bindings and the app menu:
+The standard menu items:
 
 | Keys | What it does |
 |---|---|
@@ -43,6 +44,7 @@ GPUI key bindings and the app menu:
 | ⌘H / ⌥⌘H | Hides ply / the other apps. |
 | ⌘M | Minimizes the window. |
 | ⌘W | Closes the window; closing the last one quits the app. Sessions keep running. |
+| ⌃⌘F | Enters or leaves full screen. |
 
 There is no key to resume a lost pane, open settings or show the plan usage:
 plyd offers `pane.resume`, `settings.set` and `usage.get`, and the app does not
@@ -50,14 +52,16 @@ offer them yet.
 
 ## The mouse
 
-- **Tabs and panes.** A click on a tab pill shows that tab; a click in a pane
-  focuses it. Dragging the top bar moves the window, and a double click there
-  does what a title bar's does.
+- **Tabs and panes.** A click on a tab shows that tab, and the `+` after the
+  tabs opens the new-tab sheet; a click in a pane focuses it, and a double click
+  on a pane's header zooms or unzooms it. Dragging the top bar's empty space
+  moves the window, and a double click there does what a title bar's does. A
+  click on a header's "↑ N lines" returns the view to the live screen.
 - **Selection.** Dragging with the primary button selects by cell; a double
   click selects a word, a triple click the line; ⇧-click extends. A click
   without a drag clears the selection, and so does typing into the pane.
   While the program reports the mouse, clicks and drags go to it; ⇧ selects
-  anyway.
+  anyway. Otherwise a right click opens Copy, Paste and Find…
 - **Links.** ⌘-click on an http or https URL opens it in the default browser,
   even while the program reports the mouse. While ⌘ is held over a link it is
   underlined and the pointer is a hand.
@@ -101,16 +105,16 @@ and nothing typed there reaches the pty. ⌘ chords keep working.
 | ↓ | the next newer match |
 | esc | closes the bar |
 
-## Overlays
+## Sheets, alerts and menus
 
-While an overlay is open it takes every key, and the global chords do nothing.
-A click outside the card closes it.
+While the new-pane sheet or the close alert is open it takes every key, and the
+global chords do nothing.
 
-| Overlay | Keys |
+| What | Keys |
 |---|---|
-| New pane, New tab (⌘N, ⌘T) | Tab / ⇧Tab move between the fields: the CLI, Directory, Browse…, for Claude Code the worktree switch and its name, for an agent the first prompt, then Cancel and Open · ←→ choose the CLI, or 1 Claude Code, 2 Codex, 3 Shell, while the CLI field has focus · typing in Directory opens its suggestion list, ↓ opens it too: ↑↓ move, wrapping, and ⏎ takes the highlighted folder into the field · Space or ⏎ toggles the worktree switch or presses a button (Browse… opens the macOS folder picker) · ⏎ in the prompt starts a new line · ⌘V pastes into the focused field · ⌘⏎ opens the pane, with the Directory field as it reads · esc closes the list when it is open, else cancels |
-| Close pane (⌘⇧W) | ⏎ closes the pane and stops its process · esc cancels |
-| Account palette (⌘⇧A) | It opens on the query "account" · type to filter the rows · ↑↓ move, wrapping · ⏎ run · esc close |
+| New pane, New tab (⌘N, ⌘T) | A sheet: Tab / ⇧Tab move between the fields as in any macOS form (the buttons too with Full Keyboard Access on) · the Agent control picks Claude Code, Codex or Shell · typing in Directory opens its suggestion list, ↓ opens it too: ↑↓ move, wrapping, and ⏎ takes the highlighted folder into the field · Browse… opens the macOS folder picker · the worktree switch, for Claude Code, shows the worktree name field · ⏎ in the first prompt starts a new line · ⌘V pastes into the focused field · ⌘⏎ opens the pane, with the Directory field as it reads · esc closes the list when it is open, else cancels |
+| Close pane (⌘⇧W) | An alert: ⏎ closes the pane and stops its process · esc cancels |
+| Account menu (⌘⇧A) | A menu: ↑↓ move · typing selects by name · ⏎ runs the item · esc closes it |
 
 **The Directory field searches** (Ruling R57). Its list shows at most eight
 folders, each as a `~`-abbreviated path with the folder's own name emphasised

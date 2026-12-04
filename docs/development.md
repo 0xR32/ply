@@ -25,15 +25,19 @@ directory holding the packages extracted by hash. Never run `zig build` by hand 
 | Recipe | Runs |
 |---|---|
 | `just check` (default) | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo doc --workspace --no-deps` with warnings as errors, `scripts/check-rules.ts`, `scripts/check-deps.ts`, `biome check`, `tsc -p scripts` |
-| `just test` | `cargo nextest run --workspace`, the doctests (`cargo test --doc`) and `bun test ./scripts` |
+| `just test` | `cargo nextest run --workspace`, the doctests (`cargo test --doc`), `bun test ./scripts`, and the Swift app's tests (`swift test --package-path macos`, against a debug plyd in a temporary `PLY_HOME`) |
+| `just app` | `swift build` of the app in `macos/`, debug, to `macos/.build/debug/ply` |
 | `just deny` | `cargo deny check` (licences, advisories, banned crates) |
 | `just fmt` | `cargo fmt --all` and `biome check --write` |
 | `just dmg` | `bun scripts/dmg.ts`: builds `dist/ply.app` and `dist/ply-<version>.dmg` (**The app bundle**, below) |
-| `just icon` | renders `crates/app/assets/icon/ply.svg` at every size macOS asks for with `resvg` (`brew install resvg`) and packs them with `iconutil` into `crates/app/assets/icon/ply.icns`, which is committed, so `just dmg` needs neither tool |
+| `just icon` | renders `macos/assets/icon/ply.svg` at every size macOS asks for with `resvg` (`brew install resvg`) and packs them with `iconutil` into `macos/assets/icon/ply.icns`, which is committed, so `just dmg` needs neither tool |
 
-`bun run check` and `bun run test` run the TypeScript half of the gates. `cargo run -p ply-app` opens the app;
+`bun run check` and `bun run test` run the TypeScript half of the gates. `macos/.build/debug/ply` opens the app;
 `PLY_WINDOW_FOCUS=0` opens its window without taking focus, which keeps scripted or agent-driven runs from pulling it
 in front of your editor.
+
+The app needs Xcode selected (`xcode-select -p` ends in `Xcode.app/Contents/Developer`): with the Command Line Tools
+alone, SwiftPM's default build system fails or warns about search paths only Xcode has.
 
 ## Where ply keeps its files
 
@@ -76,11 +80,11 @@ database written by a newer plyd (also with status 0, so launchd does not restar
 exit: it stops only on `daemon.shutdown`, SIGTERM, SIGINT or SIGHUP. Panes whose process ran when plyd stopped come
 back as `lost` and can be relaunched with `pane.resume`.
 
-How the app finds plyd (`crates/app/src/launcher.rs`), once, when it starts and nothing answers on the control
-socket: `$PLY_PLYD`, else a `plyd` beside the app's own executable (the bundle's, in `ply.app/Contents/MacOS`, or the
-one cargo built into the same `target/<profile>/`), else `target/release/plyd`, else `target/debug/plyd`. With
+How the app finds plyd (`macos/Sources/PlyKit/Launcher.swift`), once, when it starts and nothing answers on the control
+socket: `$PLY_PLYD`, else a `plyd` beside the app's own executable (the bundle's, in `ply.app/Contents/MacOS`), else
+the checkout's `target/release/plyd`, else `target/debug/plyd`. With
 `PLY_HOME` set it spawns that binary as `plyd --foreground`, detached; otherwise it runs `plyd install-agent` with it,
-so `cargo run -p ply-app` without `PLY_HOME` installs a LaunchAgent pointing at the cargo-built plyd. It then waits up
+so the app run from the checkout without `PLY_HOME` installs a LaunchAgent pointing at the cargo-built plyd. It then waits up
 to 10 s for plyd to answer. plyd is the only writer of that plist. `docs/configuration.md` lists everything a run
 writes to the machine.
 
@@ -137,20 +141,21 @@ mounted image, because the LaunchAgent will name the plyd inside whichever copy 
 ```
 ply.app/Contents/
 ├── Info.plist                  dev.ply.app, the minimum macOS of the binaries
-├── MacOS/ply                   the app (crates/app, GPUI), cargo profile dist
+├── MacOS/ply                   the app (macos/, Swift), swift build -c release
 ├── MacOS/plyd, MacOS/ply-hook  cargo profile dist; plyd finds ply-hook beside itself; the app finds plyd beside itself
+├── Resources/Fonts/            Geist Mono and its SIL OFL licence, which the app registers at startup
 └── Resources/ply.icns          the icon, CFBundleIconFile
 ```
 
-All three binaries are built at `[profile.dist]`: the release profile with fat LTO and one codegen unit,
-whole-program optimisation across ply's crates. libghostty-vt is Zig's `ReleaseFast` in every build. When no plyd
+plyd and ply-hook are built at `[profile.dist]`: the release profile with fat LTO and one codegen unit,
+whole-program optimisation across ply's crates; the app is SwiftPM's release build. libghostty-vt is Zig's `ReleaseFast` in every build. When no plyd
 answers, the app runs `plyd install-agent` with the plyd beside it (or, with `PLY_HOME` set, starts `plyd
 --foreground`).
 
-The script checks that `plyd --version` names the same `<version>+<commit>` it compiles into the app as
-`PLY_BUILD_ID` (the root `package.json`'s version and the checkout's commit; the app reads it at compile time and says
-it in `hello`), so the app and plyd of one bundle report the same build; it warns when the tree has uncommitted
-changes, which the id does not show. The app carries Geist and Geist Mono compiled in.
+The script checks that `plyd --version` names the same `<version>+<commit>` it writes into the bundle's
+`Info.plist` as `PlyBuildId` (the root `package.json`'s version and the checkout's commit; the app reads it at startup
+and says it in `hello`), so the app and plyd of one bundle report the same build; it warns when the tree has
+uncommitted changes, which the id does not show.
 
 Every Mach-O file is signed ad hoc (nested code first, then the bundle) and `codesign --verify --strict` must pass;
 nothing is notarised, so a copy downloaded from elsewhere carries the quarantine flag and Gatekeeper refuses it until
@@ -161,8 +166,7 @@ only.
 
 ## Measuring the app
 
-`ply --stats` (`cargo run --release -p ply-app -- --stats`) logs a `frame stats` line every second to the app log
-(`docs/terminal.md`, **Measured**). For streaming load a debug plyd replays the recorded agent streams into live
+The Swift app has no frame counter yet. For streaming load a debug plyd replays the recorded agent streams into live
 panes: `plyd --replay <dir> [--speed N] [--panes K]` opens a workspace on `<dir>` in the running plyd of `PLY_HOME`,
 asks it for K shell panes (default 6) and makes each `exec` a feeder that writes one `<dir>/*.bytes` stream to its
 pty at N × 4 KiB/s, looping, then prints the pane ids:
@@ -171,7 +175,7 @@ pty at N × 4 KiB/s, looping, then prints the pane ids:
 PLY_HOME=/tmp/ply-dev target/debug/plyd --replay "$PWD/crates/term/tests/fixtures" --speed 10 --panes 4
 ```
 
-`docs/perf.md` has the GPUI app's numbers against the React app's.
+`docs/perf.md` keeps the GPUI app's numbers against the React app's, both apps since deleted.
 
 The golden C2 frames in `crates/proto/tests/golden/c2/*.bin` pin ply-proto's codec: after an intended layout change,
 regenerate them with `PLY_BLESS=1 cargo test -p ply-proto --test golden_c2`.

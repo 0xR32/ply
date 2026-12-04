@@ -4,7 +4,7 @@ ply is three processes and three pieces of wire:
 
 | Piece | Where | Talks to |
 |---|---|---|
-| the app | `crates/app` (Rust, GPUI), binary `ply` | plyd over C1 (`run/plyd.sock`) and C2 (`run/data.sock`); nothing else |
+| the app | `macos/` (Swift: AppKit and SwiftUI), binary `ply` | plyd over C1 (`run/plyd.sock`) and C2 (`run/data.sock`); nothing else |
 | `plyd`, the daemon | `crates/daemon` (Rust, tokio) over `crates/term`, `crates/agents`, `crates/proto` | the app over C1 and C2; every pane's child process over its pty; `ply-hook` over C3 (`run/hook.sock`); Codex rollout files and Claude Code's usage cache on disk, read-only |
 | `ply-hook` | `crates/hook` (std + serde_json) | plyd over C3, once per hook or notify invocation |
 | the agents | the user's own `claude` and `codex`, found on the login-shell `PATH` | their pty; `ply-hook` through the hooks and notify program ply passes per invocation |
@@ -125,22 +125,20 @@ crates/daemon/src
 ├── launchd.rs       the LaunchAgent plyd installs for itself (`plyd install-agent`)
 └── power.rs         prevent idle sleep while a pane is running (caffeinate -i -w)
 
-crates/app/src       (binary `ply`)
-├── main.rs          the window, tabs, the pane grid, the ⌘ chords, the top bar; PaneView: one pane's header, mouse,
-│                    wheel, selection, find bar and terminal canvas
-├── conn.rs          C2 per pane: a reader thread attaches, decodes into a shared ply_term::Replica off the UI
-│                    thread, acks, pages history and re-attaches (100 ms → 2 s)
-├── paint.rs         the terminal element: replica rows → background quads and shaped lines snapped to the cell grid,
-│                    the cursor, the selection and the link underline; the theme for the accent
-├── select.rs        selection, copy text, word and line picks, find, http(s) links under the pointer
-├── keys.rs          GPUI keystrokes → C2 KEY frames
-├── chrome.rs        the palette and type scale, top bar, tab pills, pane frame and header, status chips, find bar
-├── forms.rs         the ⌘N / ⌘T new-pane form, the ⌘⇧A account palette, the ⌘⇧W close confirmation, the Claude and Codex account chips
-├── dirs.rs          the new-pane form's folder suggestions: recents, the bounded repository scan, path completion
-├── field.rs         a one-value text field with a caret
-├── drop.rs          dropped files and pasted images typed as escaped paths; staged drops kept, then released
-├── control.rs       the C1 client: the load, one-shot requests, layout.save, the event stream (reconnects 100 ms → 2 s)
-└── launcher.rs      the data directory, finding plyd, starting it (install-agent, or --foreground under PLY_HOME)
+macos/               (Swift package `Ply`, binary `ply`; `swift test` runs its tests)
+├── Sources/PlyKit   the protocol side, no UI: C1.swift and C2.swift (the wire types, golden-tested against
+│                    crates/proto/tests/golden), Control.swift (one-shot requests, the event stream, the app log),
+│                    DataConnection.swift (C2 per pane on its own thread: attach, ack, history, re-attach
+│                    100 ms → 2 s), Replica.swift (the screen from Snapshots, Deltas and History), Selection.swift
+│                    (copy text, words, find, links), Directories.swift (the new-pane folder suggestions),
+│                    Drops.swift (dropped files and pasted images), Palette.swift (the theme for the accent),
+│                    Launcher.swift (finding and starting plyd), Socket.swift, Models.swift
+├── Sources/PlyUI    AppKit and SwiftUI: App.swift (the window, the menu bar and every ⌘ chord), AppModel.swift
+│                    (tabs, focus, layout.save, events), TerminalView.swift (CoreText drawing, keys and IME, mouse,
+│                    selection, scrollback, drops), PaneController.swift (one pane: its connection, view and find),
+│                    Views.swift (top bar, tabs, account chips, the pane grid, headers, find bar),
+│                    NewPaneSheet.swift, AccountMenu.swift, KeyField.swift, Keys.swift, Theme.swift
+└── Sources/Ply      main.swift
 ```
 
 ## The terminal, end to end
@@ -156,21 +154,22 @@ sends nothing and is compressed after it goes quiet.
 In the app, only the active tab's panes have a view, which the grid lays out
 as equal columns up to three and quadrants at four (only the focused one is
 drawn while the tab is zoomed); plyd caps a tab at four panes (`tab_full`). Each
-view's connection (`conn.rs`) reads and decodes C2 on a thread of its own into
-a `ply_term::Replica` and wakes the view once per batch of frames; the view
-repaints on the display's next frame, and an idle pane costs nothing. The
-terminal element (`paint.rs`) paints each row as background quads and one
-shaped line per run of one style, every glyph snapped to its cell. Keys, mouse,
+view's connection (`DataConnection.swift`) reads and decodes C2 on a thread of
+its own into a `Replica` and wakes the view once per batch of frames; the view
+redraws once per wake, and an idle pane costs nothing. The terminal view
+(`TerminalView.swift`) draws each row as background rectangles and one CoreText
+line with every glyph moved to its cell, shaping a row again only when its
+content changed. Keys, mouse,
 paste and focus go back as C2 events and plyd encodes them against the pane's
 live modes; the app never mirrors terminal modes. `docs/terminal.md` has the details and the
 measured numbers.
 
 ## Startup
 
-The app (`cargo run -p ply-app`, or the bundle's `MacOS/ply`) resolves its data
+The app (`just app` then `macos/.build/debug/ply`, or the bundle's `MacOS/ply`) resolves its data
 directory (`PLY_HOME`, else `~/Library/Application Support/ply`) and, before it
 opens the window, connects to `run/plyd.sock`. If nothing answers,
-`launcher.rs` starts plyd and waits up to 10 s for it: with `PLY_HOME` set it
+`Launcher.swift` starts plyd and waits up to 10 s for it: with `PLY_HOME` set it
 runs `plyd --foreground` against that directory, detached; without it, it calls
 `plyd install-agent`, which writes `~/Library/LaunchAgents/dev.ply.app.plyd.plist`
 and kickstarts it. It finds plyd as `$PLY_PLYD`, else beside its own executable
@@ -180,8 +179,8 @@ tabs and panes (a pane whose process is gone becomes `lost` and can be resumed
 with the CLI's own resume), binds its sockets under `run/` (mode 0700), reopens
 the lost panes that have no session to resume as fresh shells and, with
 `resume_sessions_on_start` (the default), resumes the others, and serves until
-`daemon.shutdown`. The app then registers its embedded Geist fonts, reads
-`settings.get` for the text size, opens the window and loads over C1:
+`daemon.shutdown`. The app then registers its bundled Geist Mono, opens the
+window and loads over C1 (taking the text size from the first load):
 `settings.get`, `theme.set` with the palette for the stored accent,
 `workspace.list` (the home directory's workspace, else the most recently
 opened), `layout.get` and `pane.list`; an event stream on a connection of its
@@ -189,9 +188,11 @@ own (`client` `ply-app`) keeps it current and loads again after a reconnect.
 
 ## Layering rules
 
-- The UI is GPUI in Rust (the owner reversed D4, INV-3 and INV-13 on
-  2026-11-11). plyd, ply-term and ply-agents never link `gpui`, and the app
-  never links ghostty-sys or tokio (`checkCrateLayers`).
+- The app is native Swift, AppKit and SwiftUI, in `macos/` (the owner's call
+  on 2026-12-04, after the GPUI app of 2026-11-11). It is not a cargo crate and
+  links no ply crate: it speaks C1 and C2 itself, held to the golden files.
+  The GPUI app it replaced was deleted the same day; plyd, ply-term and
+  ply-agents never link `gpui` (`checkCrateLayers`).
 - libghostty-vt is linked only by plyd: `ghostty-sys` is reached through
   ply-term's `engine` feature, and only ply-daemon enables it
   (`checkInv17Ghostty`, which also checks that `ghostty-sys/build.rs` pins

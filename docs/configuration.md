@@ -2,13 +2,13 @@
 
 Where ply keeps its files, the one settings file, the environment variables
 that change what it does, and what a run writes to the machine. ply runs from a
-checkout (the app is `cargo run -p ply-app` and the daemon the cargo-built `plyd`) or as
+checkout (the app is the Swift build in `macos/.build/` and the daemon the cargo-built `plyd`) or as
 the `ply.app` that `just dmg` builds; there is no installer beyond dragging that
 to `/Applications`.
 
 `crates/daemon/src/paths.rs` resolves every path, `crates/daemon/src/config.rs`
-reads and writes `config.toml`, and the app's side is `data_dir` in
-`crates/app/src/launcher.rs` and `init_logging` in `crates/app/src/main.rs`.
+reads and writes `config.toml`, and the app's side is `Paths` in
+`macos/Sources/PlyKit/Socket.swift` and `Log` in `macos/Sources/PlyKit/Control.swift`.
 
 ## Where it lives
 
@@ -142,7 +142,7 @@ second (`docs/terminal.md`, **Measured**).
 | `PLY_ZIG_PKG_DIR` | `build.rs` | A directory holding libghostty-vt's Zig packages extracted by hash, used instead of the release's downloaded dependency tarball; with `PLY_GHOSTTY_SRC`, a build needs no network. |
 | `PLY_BLESS` | `crates/proto/tests/golden_c2.rs`, `crates/term/tests/replay.rs` | Rewrites the golden C2 frames, or the stored replay screens, instead of comparing. |
 | `PLY_AGENT_CORPUS_DIR` | `crates/term/benches/throughput.rs` | The recorded agent captures the bench replays. |
-| `PLY_BUILD_ID` | `crates/app/src/control.rs` (`option_env!`) | The app's build id, sent as `hello.app_version`; `just dmg` sets it to `<version>+<commit>`, which plyd's own `build.rs` stamps from the checkout. Unset, the app says its package version. |
+| `PLY_BUILD_ID` | `scripts/dmg.ts` | The bundle's build id, `<version>+<commit>`, which plyd's own `build.rs` stamps from the checkout; the script writes it into `Info.plist` as `PlyBuildId` and the app sends it as `hello.app_version`. Outside the bundle the app says `0.1.0`. |
 
 ## plyd's command line
 
@@ -192,12 +192,13 @@ with `SuccessfulExit` false (launchd restarts it only after a crash) and
 
 ```sh
 cargo build -p ply-daemon -p ply-hook
-PLY_HOME=/tmp/ply-dev cargo run -p ply-app
+just app
+PLY_HOME=/tmp/ply-dev macos/.build/debug/ply
 ```
 
 - The app connects to `/tmp/ply-dev/run/plyd.sock`. When nothing answers it
   starts the cargo-built plyd (`$PLY_PLYD`, else the one beside the app's
-  executable, `target/debug/plyd` here, else `target/release/plyd`) as
+  executable, else `target/release/plyd`, else `target/debug/plyd`) as
   `plyd --foreground`, detached, with its output discarded.
 - plyd writes only under `/tmp/ply-dev`: the database, `config.toml`,
   `accounts.json`, the lock, `run/` and `logs/`. An account switch is the
@@ -238,10 +239,10 @@ holds it.
 
 The same as without `PLY_HOME`, from `/Applications/ply.app`: the plist the app
 has plyd write names `/Applications/ply.app/Contents/MacOS/plyd`, and the data
-and log directories are the same ones, so the bundle and `cargo run -p ply-app`
-share every session. Deleting or moving the app leaves the agent pointing at
+and log directories are the same ones, so the bundle and the app run from the
+checkout share every session. Deleting or moving the app leaves the agent pointing at
 nothing until an app starts plyd again. The bundle writes nothing else but the
-kept drops and pasted images in `$TMPDIR/ply-drops/`: its Geist fonts are
+kept drops and pasted images in `$TMPDIR/ply-drops/`: its Geist Mono is
 registered for its own process, not installed.
 
 ### In both
@@ -264,9 +265,9 @@ registered for its own process, not installed.
   never sent anywhere. Listing `~/Documents`, `~/Desktop` or `~/Downloads` can make macOS
   ask once whether the terminal ply runs from may read them; a refused folder
   is skipped.
-- Geist and Geist Mono are compiled into the app and registered for its own
-  process at startup; nothing is installed. The TTFs, under the SIL Open Font
-  Licence, are in `crates/app/assets/fonts/`.
+- Geist Mono ships in the bundle's `Resources/Fonts` and is registered for the
+  app's own process at startup; nothing is installed. The TTFs, under the SIL
+  Open Font Licence, are in `macos/assets/fonts/`.
 - When a client asks `usage.get` (no app does today), plyd reads, at most once
   every 5 s, Claude Code's
   `.claude.json` and the ends of Codex's 20 most recently written rollouts

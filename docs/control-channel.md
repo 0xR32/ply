@@ -580,16 +580,16 @@ of its own, never a code; it sets no request timeout.
 
 ## The app's client
 
-`crates/app/src/control.rs`.
+`macos/Sources/PlyKit/Control.swift` and `AppModel.swift` in `macos/Sources/PlyUI`.
 
 - **Starting plyd.** Once, before the window opens, the app connects to the
-  control socket; when nothing answers it starts plyd (`crates/app/src/launcher.rs`:
+  control socket; when nothing answers it starts plyd (`Launcher.swift`:
   `plyd --foreground` under `PLY_HOME`, else `plyd install-agent`) and waits up
   to 10 s for it to answer (`docs/configuration.md`). It never starts plyd
   again while it runs.
 - **Requests.** Each request opens a connection of its own (`client`
-  `ply-app-request`), sends `hello` with the app's build id (`PLY_BUILD_ID` at
-  compile time, else its package version), sends the request and closes once
+  `ply-app-request`), sends `hello` with the app's build id (the bundle's
+  `PlyBuildId`, else `0.1.0`), sends the request and closes once
   the answer arrives; an error answer's `msg` is what the app shows. Requests
   run off the UI thread. Lines read are capped at `MAX_LINE_BYTES`.
 - **Loading.** At start and after every reconnect of the event stream, on one

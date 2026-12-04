@@ -20,30 +20,32 @@ map. `docs/` has one document per subject (see the doc map below).
 
 | | |
 |---|---|
-| the app | `crates/app` (`ply-app`, binary `ply`) — Rust on GPUI 0.2.2; what `just dmg` bundles. `main.rs` (the window, tabs, grid and ⌘ chords), `conn.rs` (C2 per pane, decoded off the UI thread), `paint.rs` (the terminal element), `select.rs` (selection, copy, find, links), `keys.rs` (keystrokes → KEY frames), `chrome.rs` (palette, type scale and chrome), `forms.rs` (⌘N/⌘T, accounts, ⌘⇧W), `drop.rs` (dropped files, pasted images), `control.rs` (the C1 client), `launcher.rs` (starting plyd); Geist, Geist Mono and the icon in `assets/` |
+| the app | `macos/` (Swift package `Ply`, binary `ply`) — AppKit and SwiftUI, the terminal drawn with CoreText; what `just dmg` bundles. `PlyKit` is the protocol side with no UI: C1/C2 wire types held to the golden files, `Replica`, `DataConnection` (C2 per pane, decoded off the main thread), `Control` (the C1 client), `Selection`, `Directories`, `Drops`, `Launcher`. `PlyUI` is the window: `App.swift` (window, menu bar, every ⌘ chord), `AppModel.swift`, `TerminalView.swift`, `Views.swift`, `NewPaneSheet.swift`, `AccountMenu.swift`. Geist Mono and the icon the bundle uses are in `macos/assets/` |
 | the daemon | `crates/daemon` (`plyd`): ptys, one libghostty-vt terminal per pane, the C1 and C2 servers, SQLite, the LaunchAgent, `usage.get` (Claude panes' status line reports and the CLIs' own usage records, read-only), the Claude account switch (`accounts.rs`) and Codex's sign-in (`accounts/codex.rs`) |
-| the terminal engine | `crates/term` (`ply-term`) over `crates/ghostty-sys`, whose `build.rs` downloads pristine ghostty 0fa3d57 (libghostty-vt 1.0.0, SHA-256-verified) and builds libghostty-vt from it with Zig; its `Replica` is the C2 decoder the app draws from |
+| the terminal engine | `crates/term` (`ply-term`) over `crates/ghostty-sys`, whose `build.rs` downloads pristine ghostty 0fa3d57 (libghostty-vt 1.0.0, SHA-256-verified) and builds libghostty-vt from it with Zig; its `Replica` is the C2 decoder the daemon's tests read frames with |
 | the agent adapters | `crates/agents` (`ply-agents`): launch specs, the Claude hooks file, hook/notify/OSC 9/rollout parsing, progress, the version check, the plan-usage parsers |
 | the hook helper | `crates/hook` (`ply-hook`): one hook or notify payload → one C3 line to plyd; as `ply-hook statusline`, Claude Code's status line in a pane |
 | the wire types | `crates/proto` (`ply-proto`): C1, C2, C3 |
-| the bundle | `scripts/dmg.ts` (`just dmg`) → `dist/ply.app` and `dist/ply-<version>.dmg` with the GPUI app as `MacOS/ply` |
+| the bundle | `scripts/dmg.ts` (`just dmg`) → `dist/ply.app` and `dist/ply-<version>.dmg` with the Swift app as `MacOS/ply` |
 | the gates | `scripts/check-rules.ts` (the invariants and layers), `scripts/check-deps.ts` + `deps.allow.toml` (dependency admission), `deny.toml` |
-| tests | `#[cfg(test)]` inline, `crates/*/tests/` (golden frames, fake CLIs, replays), `scripts/*.test.ts` for the gates |
+| tests | `#[cfg(test)]` inline, `crates/*/tests/` (golden frames, fake CLIs, replays), `scripts/*.test.ts` for the gates, `macos/Tests/PlyKitTests` (Swift Testing, `swift test --package-path macos`) |
 
 ## Rules the tests enforce
 
 **Raw pty bytes never reach the app.** plyd emulates every pane; the app
 receives decoded screen rows over C2 and paints them. C1 types carry no byte
-fields (`checkInv2NoPtyBytes`), and ply-app may not depend on ghostty-sys or
-any pty crate (the layer table below).
+fields (`checkInv2NoPtyBytes`), and the Swift app links nothing but Apple's
+frameworks.
 
 **No network.** No ply crate depends on an HTTP client (`cargo deny`), and each
 crate's dependencies are limited to its row of the layer table.
 
-**The UI is GPUI in Rust.** The owner reversed D4, INV-3 and INV-13 on
-2026-11-11: GPUIX is no longer ply's UI framework and a ply crate may depend on
-`gpui`. The React app on GPUIX was deleted the same day; ply has no JavaScript
-UI. plyd, ply-term and ply-agents never link `gpui` (the layer table below).
+**The app is native Swift.** The owner moved the UI to AppKit and SwiftUI on
+2026-12-04, after GPUI (2026-11-11) and the React app on GPUIX before it; ply
+has no JavaScript UI. The Swift app links no ply crate and no ghostty: it
+speaks C1 and C2 itself, and its tests hold it to `crates/proto/tests/golden/`.
+The GPUI app went the same day, and no ply crate links `gpui` (the layer table
+below).
 
 **libghostty-vt is plyd's alone and stays pristine.** Only ply-daemon enables
 ply-term's `engine` feature; `crates/ghostty-sys/build.rs` pins the ghostty
@@ -88,8 +90,8 @@ paths, hostnames or machine values in code, docs, tests or fixtures; use
 
 ## The things that will bite you
 
-**Always set `PLY_HOME` when testing.** Without it the app (`cargo run -p
-ply-app`, or the bundle) starts plyd through `plyd install-agent`, which writes
+**Always set `PLY_HOME` when testing.** Without it the app
+(`macos/.build/debug/ply`, or the bundle) starts plyd through `plyd install-agent`, which writes
 a real `~/Library/LaunchAgents/dev.ply.app.plyd.plist` and kickstarts it, and
 plyd uses the real `~/Library/Application Support/ply/`. With `PLY_HOME=<dir>`
 everything lives under that directory and the app starts `plyd --foreground`.
@@ -109,10 +111,15 @@ machine.** They start Codex's self-updater (it updated an install once). The
 adapters read versions from the install layout instead. Never pass
 permission-skipping flags to `claude` or `codex`.
 
-**The app starts plyd only when it starts.** `launcher::ensure_plyd` runs once,
+**The app starts plyd only when it starts.** `Launcher.ensurePlyd` runs once,
 before the window opens; when plyd stops later the app reconnects to whatever
 answers but starts nothing, so after stopping plyd reopen the app or start plyd
 yourself.
+
+**The app needs Xcode.** With only the Command Line Tools selected, SwiftPM's
+default build system fails or warns about Xcode-only search paths; keep
+`xcode-select` on Xcode rather than reaching for `--build-system native`. The
+Swift tests need a built `target/debug/plyd`, which `just test` builds first.
 
 **The comment hook.** A machine-level hook rejects comment blocks longer than one
 line (two with a tracking link). Doc comments state errors and safety inline
@@ -122,7 +129,7 @@ line (two with a tracking link). Doc comments state errors and safety inline
 
 ```
 cargo run -p ply-daemon -- --foreground        # plyd, with PLY_HOME=<dir> set
-cargo run -p ply-app                           # the app, with the same PLY_HOME; starts plyd itself when nothing answers
+just app && macos/.build/debug/ply             # the app, with the same PLY_HOME; starts plyd itself when nothing answers
 cargo run -p ply-daemon --example ply-cli      # the command-line C1/C2 test client
 ```
 
@@ -130,20 +137,22 @@ cargo run -p ply-daemon --example ply-cli      # the command-line C1/C2 test cli
 
 ```
 just check      # fmt, clippy -D warnings, cargo doc -D warnings, check-rules, check-deps, biome, tsc on scripts/
-just test       # cargo nextest, doctests, bun test on scripts/
+just test       # cargo nextest, doctests, bun test on scripts/, the Swift app's tests (swift test)
+just app        # the Swift app, debug, to macos/.build/debug/ply
 just deny       # licences, advisories, the HTTP-client ban
-just dmg        # dist/ply.app and dist/ply-<version>.dmg: the GPUI app, plyd, ply-hook at profile dist, ad-hoc signed
+just dmg        # dist/ply.app and dist/ply-<version>.dmg: the Swift app, plyd, ply-hook at profile dist, ad-hoc signed
 ```
 
-Toolchain: Rust 1.97.1 (`rust-toolchain.toml`), Zig 0.17.0, Bun 1.3.10 (for `scripts/`), just.
+Toolchain: Rust 1.97.1 (`rust-toolchain.toml`), Zig 0.17.0, Swift 6 from Xcode, Bun 1.3.10 (for `scripts/`), just.
 The GitHub repository is public; push only when asked. `docs/development.md` walks through setup, the
 run directory and the logs.
 
 ## Personal use
 
-ply is built for one person's machine. It runs from this checkout —
-`cargo run --release -p ply-app` against a release `plyd` (`cargo build
---release -p ply-daemon -p ply-hook`) — or as the `.app` that `just dmg` builds.
+ply is built for one person's machine. It runs from this checkout — the
+Swift app (`swift build -c release --package-path macos`)
+against a release `plyd` (`cargo build --release -p ply-daemon -p ply-hook`) —
+or as the `.app` that `just dmg` builds.
 The bundle is ad-hoc signed and not notarised, and there is no release workflow
 and no distribution, so notarisation and licensing questions do not arise.
 `docs/development.md`, **The app bundle**, has its layout and optimisations.
@@ -191,7 +200,6 @@ free of warnings.
 | ply-agents | ply-proto, serde, serde_json, thiserror | ply-term, tokio, gpui |
 | ply-daemon | ply-proto, ply-term (`engine`), ply-agents, anyhow (in `main.rs`), notify, rusqlite, rustix, serde, serde_json, thiserror, tokio, toml, tracing, tracing-appender, tracing-subscriber | gpui |
 | ply-hook | serde_json | everything else, tokio included |
-| ply-app | ply-proto, ply-term (no `engine`), futures, gpui, serde, serde_json, tracing, tracing-appender, tracing-subscriber | tokio, ghostty-sys |
 
 ## Doc map
 
@@ -199,16 +207,15 @@ free of warnings.
 - `docs/control-channel.md` — C1 in full: framing, handshake, every method, event and error code.
 - `docs/screen-protocol.md` — C2 in full: every frame's byte layout, flow control, history paging.
 - `docs/agents.md` — Claude Code and Codex: launch, hooks, notify, OSC 9, rollouts, progress, the status state machine.
-- `docs/terminal.md` — libghostty-vt, the engine options, input encoding, the GPUI terminal view, measured numbers.
+- `docs/terminal.md` — libghostty-vt, the engine options, input encoding, the app's terminal view, measured numbers.
 - `docs/keybindings.md` — every key the app acts on and every key it leaves to the pane.
 - `docs/configuration.md` — paths, `config.toml`, settings, environment variables, what a run writes to the machine.
 - `docs/development.md` — setup, the gates, running plyd and the app, adding a dependency.
-- `docs/perf.md` — the GPUI app against the React app it replaced, then the React app's commissioning evidence
-  (journeys J1–J7, P1–P5 and F1–F4, the real-CLI runs and the soak) as history.
+- `docs/perf.md` — history: the GPUI app against the React app it replaced, then the React app's commissioning
+  evidence (journeys J1–J7, P1–P5 and F1–F4, the real-CLI runs and the soak); both apps are deleted.
 
 ## What lives elsewhere
 
-- GPUI — Zed's UI framework, crate `gpui` 0.2.2 from crates.io, source in zed-industries/zed.
 - libghostty-vt — 1.0.0, ghostty-org/ghostty at 0fa3d57 (`vt-1.0.0`), downloaded pristine by `crates/ghostty-sys/build.rs` into
   `~/Library/Caches/ply/ghostty/`.
 - `claude` and `codex` — the user's own installs, found on the login-shell `PATH`; ply never installs or

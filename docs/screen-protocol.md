@@ -421,15 +421,15 @@ Scrollback lives in plyd; the client fetches the rows it wants to show.
   (which also answers every resize, where the primary screen reflows) drops
   them all.
 
-The app (`crates/app/src/conn.rs`) keeps at most one request in flight, asks
+The app (`DataConnection.swift` in `macos/Sources/PlyKit`) keeps at most one request in flight, asks
 for the page of missing lines around what it shows (at most 1 000), or, while
 its find bar is open, the first missing page of the whole scrollback, and marks
 a start that came back empty as exhausted until the next Snapshot.
 
 ## The app's data client
 
-`crates/app/src/conn.rs`, one connection per attached pane, read on a thread of
-its own:
+`macos/Sources/PlyKit/DataConnection.swift`, one connection per attached pane,
+read on a thread of its own:
 
 - it connects to `$PLY_HOME/run/data.sock` (or the default path) and sends
   ATTACH with the view's grid and cell size;

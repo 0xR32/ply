@@ -538,8 +538,8 @@ Transitions not in the table are ignored and counted.
 - The pane's task publishes the machine's state when it adopts the process; the
   keep-awake assertion follows `running` panes.
 
-**Presentation** (`status_chip`, `needs_you` and `tab_dot` in
-`crates/app/src/chrome.rs`): "Your turn" is `idle`; "Done" is `idle` with every
+**Presentation** (`Pane.chip`, `needsYou` and `tabDot` in
+`macos/Sources/PlyUI/Theme.swift` and `Models.swift`): "Your turn" is `idle`; "Done" is `idle` with every
 plan item complete; "Needs you" is `waiting_permission` or `waiting_input`,
 which ⌘J cycles through across tabs; `exited` shows its code; a shell pane shows
 the shell's name while it runs.
