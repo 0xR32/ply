@@ -9,7 +9,7 @@ struct RootView: View {
         GeometryReader { g in
             VStack(spacing: 0) {
                 TopBar(model: model, trafficLights: g.safeAreaInsets.top > 0)
-                    .frame(height: Chrome.barHeight)
+                    .frame(height: g.safeAreaInsets.top > 0 ? g.safeAreaInsets.top : Chrome.barHeight)
                 PaneGrid(model: model)
                     .padding([.horizontal, .bottom], Chrome.gutter)
             }
@@ -382,7 +382,7 @@ struct PaneHeader: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 26)
-        .background(Color(hex: c.focused ? Chrome.headerFocus : Chrome.header))
+        .background(Color(hex: c.focused ? Chrome.headerFocus : Chrome.header), ignoresSafeAreaEdges: [])
         .overlay(alignment: .bottom) { Hairline(vertical: false) }
         .contentShape(Rectangle())
     }
@@ -449,7 +449,7 @@ struct FindBar: View {
         .controlSize(.small)
         .padding(.horizontal, 10)
         .frame(height: 30)
-        .background(Color(hex: Chrome.headerFocus))
+        .background(Color(hex: Chrome.headerFocus), ignoresSafeAreaEdges: [])
         .overlay(alignment: .bottom) { Hairline(vertical: false) }
     }
 }

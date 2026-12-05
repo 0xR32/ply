@@ -19,7 +19,6 @@ public enum PlyApp {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     private var window: NSWindow!
     private var model: AppModel!
-    private var placingButtons = false
 
     func applicationDidFinishLaunching(_ n: Notification) {
         var failed: String?
@@ -38,6 +37,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.title = "ply"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        window.toolbar = NSToolbar(identifier: "ply.main")
+        window.toolbarStyle = .unifiedCompact
+        window.titlebarSeparatorStyle = .none
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = NSColor(hex: Chrome.bar)
         window.minSize = NSSize(width: 640, height: 400)
@@ -48,7 +50,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             window.setFrame(screen.visibleFrame, display: false)
         }
         window.setFrameAutosaveName("ply.main")
-        watchWindowButtons()
         NSApp.mainMenu = menuBar()
         if ProcessInfo.processInfo.environment["PLY_WINDOW_FOCUS"] == "0" {
             window.orderFront(nil)
@@ -64,35 +65,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func windowDidBecomeKey(_ n: Notification) { model?.focusedController?.term.needsDisplay = true }
     func windowDidResignKey(_ n: Notification) { model?.focusedController?.term.needsDisplay = true }
-    func windowDidExitFullScreen(_ n: Notification) { placeWindowButtons() }
 
-    /// AppKit puts the window buttons back whenever it lays out the title bar, so each move is undone.
-    private func watchWindowButtons() {
-        for t in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-            guard let b = window.standardWindowButton(t) else { continue }
-            b.postsFrameChangedNotifications = true
-            NotificationCenter.default.addObserver(self, selector: #selector(windowButtonMoved(_:)), name: NSView.frameDidChangeNotification, object: b)
-        }
-        placeWindowButtons()
-    }
-
-    @objc private func windowButtonMoved(_ n: Notification) { placeWindowButtons() }
-
-    private func placeWindowButtons() {
-        guard !placingButtons, !window.styleMask.contains(.fullScreen),
-              let close = window.standardWindowButton(.closeButton),
-              let mini = window.standardWindowButton(.miniaturizeButton),
-              let zoom = window.standardWindowButton(.zoomButton),
-              let titlebar = close.superview else { return }
-        placingButtons = true
-        defer { placingButtons = false }
-        let gap = mini.frame.minX - close.frame.minX
-        for (i, b) in [close, mini, zoom].enumerated() {
-            let fromTop = (Chrome.barHeight - b.frame.height) / 2
-            let y = titlebar.isFlipped ? fromTop : max(titlebar.bounds.height - fromTop - b.frame.height, 0)
-            let origin = NSPoint(x: Chrome.lightsInset + CGFloat(i) * gap, y: y)
-            if b.frame.origin != origin { b.setFrameOrigin(origin) }
-        }
+    /// In full screen the empty toolbar slides down with the menu bar instead of taking a strip of the screen.
+    func window(_ w: NSWindow, willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions = []) -> NSApplication.PresentationOptions {
+        proposed.union(.autoHideToolbar)
     }
 
     // MARK: commands

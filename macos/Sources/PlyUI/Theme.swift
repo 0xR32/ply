@@ -17,9 +17,8 @@ enum Chrome {
     static let red: UInt32 = 0xF07A6A
     static let idle: UInt32 = 0x5C6273
     static let hairline = Color.white.opacity(0.08)
+    /// The top bar's height in full screen; in a window it is the title bar's, so the window buttons sit in its middle.
     static let barHeight: CGFloat = 38
-    /// The window buttons' inset from the window's left edge, as far in as their margin from its top.
-    static let lightsInset: CGFloat = 12
     static let barLeading: CGFloat = 82
     static let paneBorder: CGFloat = 2
     static let paneRadius: CGFloat = 8

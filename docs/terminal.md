@@ -305,9 +305,11 @@ Needs you, Done, Your turn, Exited n, Lost, or the shell's name for a shell).
 Each pane is a card with rounded corners (concentric with the window's on
 macOS 26) and a hairline edge, 6 pt from its neighbours and the window's edges
 on the bar's colour; with more than one pane the focused one has a 2 pt accent
-border instead, and a pane that needs you an amber one. The top bar is 38 pt,
-with the window buttons moved to its middle; tabs share one width, 150 pt
-shrinking to 72 pt when the bar fills, with a separator between two unselected.
+border instead, and a pane that needs you an amber one. The top bar is the
+title bar of an empty compact toolbar (40 pt on macOS 26), so AppKit itself
+keeps the window buttons in its middle; in full screen the toolbar hides with
+the menu bar and the top bar is 38 pt. Tabs share one width, 150 pt shrinking
+to 72 pt when the bar fills, with a separator between two unselected.
 A TITLE names the pane while plyd's record has no title.
 
 ## Selection, clipboard, scrollback and search
