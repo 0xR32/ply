@@ -450,27 +450,11 @@ async fn wait_end(
 
 /// Tells every live `cli` pane but the sign-in's to restart on the new sign-in once at rest; returns how many were told.
 async fn reload_panes(shared: &Shared, cli: Cli, sign_in: PaneId) -> u32 {
-    let handles: Vec<(PaneId, tokio::sync::mpsc::Sender<PaneCmd>)> = {
-        let reg = shared.registry();
-        reg.live_panes()
-            .into_iter()
-            .filter(|&id| id != sign_in)
-            .filter_map(|id| {
-                let entry = reg.entry(id)?;
-                let handle = entry.handle.clone()?;
-                (entry.pane.cli == cli).then_some((id, handle))
-            })
-            .collect()
-    };
-    let mut told = 0;
-    for (pane_id, handle) in handles {
-        if handle.send(PaneCmd::ReloadAtRest).await.is_ok() {
-            told += 1;
-        } else {
-            tracing::debug!(pane_id, "the pane task had stopped before the switch");
-        }
-    }
-    told
+    let told = launch::reload_at_rest(shared, |entry| {
+        entry.pane.cli == cli && entry.pane.id != sign_in
+    })
+    .await;
+    told.restarting + told.waiting
 }
 
 /// Closes the sign-in pane once its process exited, as `pane.close` does; a failure is logged.

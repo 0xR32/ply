@@ -183,7 +183,7 @@ and kickstarts it. It finds plyd as `$PLY_PLYD`, else beside its own executable
 plyd), else the checkout's `target/release/plyd`, else `target/debug/plyd`. plyd takes the single-instance lock, opens `ply.db`, restores
 tabs and panes (a pane whose process is gone becomes `lost` and can be resumed
 with the CLI's own resume), binds its sockets under `run/` (mode 0700), reopens
-the lost panes that have no session to resume as fresh shells and, with
+the lost panes that have no session to resume afresh and, with
 `resume_sessions_on_start` (the default), resumes the others, and serves until
 `daemon.shutdown`. The app then registers its bundled Geist Mono, opens the
 window and loads over C1 (taking the text size from the first load):

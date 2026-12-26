@@ -86,6 +86,7 @@ public enum Call: Sendable {
     case paneClose(paneId: PaneID, kill: Bool)
     case paneAnswer(paneId: PaneID, answer: Answer)
     case paneResume(paneId: PaneID)
+    case paneUpdate
     case sessionList(workspaceId: UInt64, includeClosed: Bool)
     case themeSet(TerminalTheme)
     case layoutGet(workspaceId: UInt64)
@@ -108,6 +109,7 @@ public enum Call: Sendable {
         case .paneClose: "pane.close"
         case .paneAnswer: "pane.answer"
         case .paneResume: "pane.resume"
+        case .paneUpdate: "pane.update"
         case .sessionList: "session.list"
         case .themeSet: "theme.set"
         case .layoutGet: "layout.get"
@@ -129,7 +131,7 @@ public enum Call: Sendable {
         }
         func u(_ v: UInt64) -> JSONValue { .uint(v) }
         switch self {
-        case .workspaceList, .settingsGet, .usageGet, .accountList, .codexAccount:
+        case .workspaceList, .paneUpdate, .settingsGet, .usageGet, .accountList, .codexAccount:
             return .object([:])
         case .workspaceOpen(let path):
             return .object(["path": .string(path)])

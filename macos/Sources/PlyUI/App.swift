@@ -118,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func previousTab(_ s: Any?) { model.stepTab(-1) }
     @objc func nextTab(_ s: Any?) { model.stepTab(1) }
     @objc func accounts(_ s: Any?) { AccountMenu.show(model) }
+    @objc func updatePanes(_ s: Any?) { model.updatePanes() }
     @objc func showTab(_ s: NSMenuItem) {
         let key = NSApp.currentEvent.flatMap { $0.type == .keyDown ? $0 : nil }
         if key?.isARepeat != true { model.digit(s.tag, chord: key != nil) }
@@ -129,7 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         #selector(nextWaiting(_:)), #selector(previousPane(_:)), #selector(nextPane(_:)), #selector(paneLeft(_:)),
         #selector(paneRight(_:)), #selector(paneUp(_:)), #selector(paneDown(_:)), #selector(previousTab(_:)),
         #selector(nextTab(_:)), #selector(accounts(_:)), #selector(showTab(_:)), #selector(showAll(_:)), #selector(answerYes(_:)),
-        #selector(answerNo(_:)), #selector(whereYouLeft(_:)), #selector(undoClose(_:)),
+        #selector(answerNo(_:)), #selector(whereYouLeft(_:)), #selector(undoClose(_:)), #selector(updatePanes(_:)),
     ]
     /// What the form acts on while it is open: its folders, its start and its text.
     private static let formActions: Set<Selector> = [#selector(showTab(_:)), #selector(toggleZoom(_:)), #selector(undoClose(_:)), #selector(newPane(_:))]
@@ -234,6 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item("Next Folder", #selector(nextTab(_:)), "}", target: me),
         ] + [.separator()] + folders + [
             .separator(),
+            item("Update Claude and Codex", #selector(updatePanes(_:)), "r", target: me),
             item("Accounts…", #selector(accounts(_:)), "a", [.command, .shift], target: me),
         ]))
         let window = menu("Window", [

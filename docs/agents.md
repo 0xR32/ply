@@ -645,8 +645,8 @@ sandboxed `HOME` and `CODEX_HOME`.
 
 After a logout, a reboot or a plyd restart the processes are gone, and their
 panes come back `lost`. Right after its sockets are bound, plyd relaunches them
-by itself (`reopen_lost`): every `lost` pane without a session id reopens as
-below (Ruling R50), and, with the setting `resume_sessions_on_start` (on by
+by itself (`reopen_lost`): every `lost` pane without a session id starts afresh
+as below (Ruling R50), and, with the setting `resume_sessions_on_start` (on by
 default), every agent pane with one resumes its session, as `pane.resume`
 would. With the setting off those panes stay `lost` until `pane.resume`
 relaunches one from its `launch.json` (`crates/daemon/src/panes/launch.rs`,
@@ -656,13 +656,17 @@ relaunches one from its `launch.json` (`crates/daemon/src/panes/launch.rs`,
   working directory, with the stored `--worktree` option when there was one.
 - **Codex**: `codex -c … resume <session_ref>`; the new session starts bound to
   that thread.
-- **A pane without a session id** — a shell, or an agent whose CLI never
-  reported one — reopens as a fresh login shell in its last directory
-  (spec 11.3), at plyd's start without a click. An agent pane becomes a shell
-  pane from then on: `cli` is `shell` in its row, in `session.list` and in the
-  returned `Pane`, and plyd announces the new record with `pane.added`. Only
-  when that reopening fails (the directory is gone, no palette arrived) does
-  such a pane stay `lost`.
+- **An agent pane without a conversation** starts its CLI afresh in the same
+  directory and with the same worktree option, without the prompt it was
+  created with. plyd knows this when the CLI never reported a session id.
+  Claude Code reports one before the first prompt but saves nothing until then,
+  so its `--resume` exits with "No conversation found"; a resumed process that
+  fails before it is ready is replaced by a fresh one in the pane, with no exit
+  reported.
+- **A shell** reopens as a fresh login shell in its last directory (spec 11.3).
+  Like an agent pane without a session id it does so at plyd's start without a
+  click, and stays `lost` only when that fails (the directory is gone, no
+  palette arrived).
 
 The settings file is regenerated with the current settings, and `launch.json`
 records the new spawn, so a pane resumes again after the next restart. The pane
@@ -681,38 +685,44 @@ their panes run, and a running process stays on the version it started with.
 plyd records the version of every agent process it starts, read from the
 install as for the version check (a pane whose version is unknown is never
 moved). When the app connects (a `hello` with `client` `ply-app`, so at every
-start of the app; `reload_updated` in `crates/daemon/src/panes/launch.rs`), plyd
-reads the version the CLI on the login `PATH` names now and moves each agent
-pane whose process runs another one onto it, when the pane is at rest:
+start of the app) and on `pane.update` (⌘R), plyd reads the version the CLI on
+the login `PATH` names now and restarts every agent pane whose process runs
+another one onto it, in place (`reload_updated` in
+`crates/daemon/src/panes/launch.rs`). A pane at rest restarts at once, and any
+other as soon as it is at rest:
 
 - `idle` for 1 s (`SETTLE`) and past the quiet time after the user's last key:
   every key restarts the 1 s, and an Enter of theirs holds the pane for 3 s
-  (`SETTLE_AFTER_ENTER`), so their own prompt reaches the CLI first;
+  (`SETTLE_AFTER_ENTER`), so their own prompt reaches the CLI first. A Claude
+  pane that is `idle` only because its turn went silent for 5 s may still run
+  it, so it waits for the turn's Stop, unless the user ended the turn with Esc,
+  Ctrl+C or a "No", which fire no hook;
+- nothing in the background that will wake it: the last Stop hook's
+  `background_tasks` and `session_crons` were empty. Claude Code brings neither
+  background commands nor every scheduled wakeup back with `--resume`; and
 - none of the user's unsent typing in its input: any key, raw input or paste of
   theirs marks the input as typed, since the CLI may be holding a draft. Only
   Ctrl+C, Ctrl+U (in either key encoding), the CLI acknowledging a prompt
   (`Adapter::acknowledges_prompt`) or starting a new session (`Ready`) clear
   it. The user's Enter does not: it may add a line to a draft (`\` then Enter,
   ⌥⏎) or open a local command's picker (`/model`, `/resume`). Enter alone on an
-  empty input marks nothing, and neither do keys typed while the pane waits for
-  permission or input, which answer the CLI's dialog or question. Esc counts as
-  typing: Claude Code puts an interrupted prompt back into its input
-  (`crates/daemon/src/panes/rest.rs`); and
-- a session its CLI can resume: one the process took a prompt in (Claude Code's
-  UserPromptSubmit, Codex's `task_started`) or was launched to resume. A new
-  pane, or one after `/clear` or `/new`, has a session id but nothing saved
-  for `--resume` to load yet, so it stays.
+  empty input marks nothing, nor do ⇧Tab, Page Up and Page Down, and neither do
+  keys typed while the pane waits for permission or input, which answer the
+  CLI's dialog or question. Esc counts as typing: Claude Code puts an
+  interrupted prompt back into its input (`crates/daemon/src/panes/rest.rs`).
 
 The pane's task stops the process as `pane.close {kill:true}` does (SIGHUP,
 SIGKILL after 2 s), the pane turns `starting` with no `pane.exit` and no EXIT
 frame, the terminal is reset (RIS), and plyd relaunches it as `pane.resume`
 does: `claude --resume <session_ref>` or `codex resume <session_ref>`, in the
-stored directory and with the stored worktree option. A pane that is running, waiting for the user, starting
-or holding typing keeps its process and moves at a later start of the app; a new
+stored directory and with the stored worktree option. It resumes a session the
+process took a prompt in (Claude Code's UserPromptSubmit, Codex's
+`task_started`) or was launched to resume; an empty pane, new or after
+`/clear`, starts its CLI afresh. A new
 version that is unknown or below the minimum moves no pane. A relaunch that
 fails leaves the pane `lost` for `pane.resume`, and a `pane.close {kill:true}`
 during the reload closes it. Other clients' connections (`ply-cli`, the tests)
-move nothing.
+move nothing unless they send `pane.update`.
 
 ## Switching the Claude account
 
@@ -851,17 +861,19 @@ held in memory like it.
 - `crates/daemon/tests/resume.rs`: journey J6 (kill plyd, restart it, the
   agent panes are `lost` and the shell is back by itself, `pane.resume` brings a
   `--worktree` Claude pane and a Codex pane back with the same option and
-  directory), a pane without a session id reopening as a shell by itself, a
+  directory), an agent pane without a conversation starting its CLI afresh by
+  itself, also after Claude Code refused the resume, a
   Codex pane lost mid-turn resuming `idle` with its plan and no replayed turn,
   and F3 (closed sessions keep status, times, exit codes and session ids across
   app and plyd restarts).
 - `crates/daemon/tests/update.rs`: a fake Claude Code updated as its native
   installer does and a fake Codex updated in place, moved onto the new version
   with their session resumed when the app connects (not another client), a
-  running pane left until a later connection, a view attached across the reload
+  running pane moved once its turn ends, a view attached across the reload
   seeing the reset terminal and no exit, unsent typing keeping a pane on its
-  old version until Ctrl+U clears it, and a session without a prompt (a new
-  pane, one after `/clear`) staying; `crates/daemon/src/panes/rest.rs` has the
+  old version until Ctrl+U clears it, background work holding one until it is
+  done, a turn that only went silent running on, a pane without a prompt (new, or after `/clear`) starting afresh in its
+  place, and what `pane.update` counts; `crates/daemon/src/panes/rest.rs` has the
   at-rest rules (the settle times and what counts as typing).
 - `crates/daemon/tests/account.rs`: `account.list` over fake-claude's
   `claude auth status`, `account.switch` running `claude auth login --email` in

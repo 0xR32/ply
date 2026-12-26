@@ -388,6 +388,9 @@ pub enum Call {
     /// `pane.resume` → `Pane`: relaunches a `lost` pane from its launch spec and session id (ADR-0009).
     #[serde(rename = "pane.resume")]
     PaneResume(PaneRef),
+    /// `pane.update` → [`crate::pane::Updating`]: restarts every agent pane behind its CLI's installed version on it, each once at rest.
+    #[serde(rename = "pane.update")]
+    PaneUpdate(Empty),
     /// `session.list` → `Session[]`.
     #[serde(rename = "session.list")]
     SessionList(SessionListParams),
@@ -437,6 +440,7 @@ impl Call {
             Self::PaneClose(_) => "pane.close",
             Self::PaneAnswer(_) => "pane.answer",
             Self::PaneResume(_) => "pane.resume",
+            Self::PaneUpdate(_) => "pane.update",
             Self::SessionList(_) => "session.list",
             Self::ThemeSet(_) => "theme.set",
             Self::LayoutGet(_) => "layout.get",
@@ -500,6 +504,11 @@ pub const METHODS: &[MethodInfo] = &[
         name: "pane.resume",
         params: "PaneRef",
         result: "Pane",
+    },
+    MethodInfo {
+        name: "pane.update",
+        params: "Empty",
+        result: "Updating",
     },
     MethodInfo {
         name: "session.list",

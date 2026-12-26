@@ -30,7 +30,9 @@
 //!
 //! fake-claude enters `<cwd>/.claude/worktrees/<name>` for `--worktree <name>`, then fires SessionStart (session id
 //! [`claude_session`] of the pane, or the one given to `--resume`, model `claude-example-model`) and, with a prompt,
-//! UserPromptSubmit; the prompt [`WAIT_FOR_START`] holds both back until the `start` command. fake-codex's thread is [`codex_thread`] of the pane, or the one given to `resume`; a resumed one
+//! UserPromptSubmit; the prompt [`WAIT_FOR_START`] holds both back until the `start` command. While
+//! `$HOME/fake-claude-unsaved` exists, `--resume` ends with 1 and "No conversation found", as Claude Code does for a
+//! session that never took a prompt. fake-codex's thread is [`codex_thread`] of the pane, or the one given to `resume`; a resumed one
 //! appends to the rollout it already has.
 
 use std::io::Write;

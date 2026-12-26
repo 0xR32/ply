@@ -37,6 +37,7 @@ These run from anywhere in the window. While the new-pane form or the overview i
 | ⌘F | Opens the find bar over the focused pane's scrollback, or puts the cursor back in it. |
 | ⌘⇧W | Closes the focused pane without asking. It leaves the screen at once and its process runs on for 8 s, while a line at the bottom offers it back; then `pane.close {kill:true}` stops it. Quitting ply, or a new pane that needs its place, closes it at once. A tab whose last pane closes is deleted. |
 | ⌘Z | Brings the pane closed last back to its place, and then the one before it. While text is being typed it undoes typing instead. |
+| ⌘R | Updates Claude Code and Codex: every pane, on any screen, that runs an older version than the one installed restarts on it in its place and resumes its conversation; an empty pane starts empty again. A pane that is busy, has work in the background or holds unsent text is not interrupted and follows by itself once that is over. A line at the bottom says how many update now and how many wait. Starting ply does the same. |
 | ⌘⇧A | Opens the account menu under the top bar: each CLI's current account (checked), "Switch to …" for each Claude account signed in to before, "Sign In to Another Claude Account…" and "Sign In to Another Codex Account…"; while a sign-in is open, "Go to the … Sign-in" instead. The top bar's account button opens the same menu. When plyd could read neither sign-in it only says so. |
 
 ## Window

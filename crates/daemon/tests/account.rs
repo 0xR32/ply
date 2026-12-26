@@ -172,7 +172,6 @@ fn a_new_sign_in_restarts_every_claude_pane_on_it_once_at_rest() {
         .unwrap_err();
     assert_eq!(again.code, ErrorCode::InvalidState, "{again:?}");
 
-    c.events.clear();
     sign_in_done(&sb, &format!("ok {TEAM}"));
     let done = changed(&mut c);
     assert_eq!(done.outcome, SignInOutcome::SignedIn);
@@ -188,7 +187,7 @@ fn a_new_sign_in_restarts_every_claude_pane_on_it_once_at_rest() {
         "the sign-in pane closed"
     );
 
-    wait_status(&mut c, talked, PaneStatus::Starting, WAIT);
+    assert!(eventually(WAIT, || runs_of(&sb, talked).len() == 2));
     wait_listed(&mut c, ws, talked, "status", &json!("idle"));
     let runs = runs_of(&sb, talked);
     assert_eq!(runs.len(), 2, "{runs:?}");
@@ -388,7 +387,6 @@ fn a_new_codex_sign_in_restarts_every_codex_pane_on_it_once_at_rest() {
         .unwrap_err();
     assert_eq!(again.code, ErrorCode::InvalidState, "{again:?}");
 
-    c.events.clear();
     sign_in_done(&sb, &format!("ok {}", codex_auth(CODEX_TEAM)));
     let done = codex_changed(&mut c);
     assert_eq!(done.outcome, SignInOutcome::SignedIn);
@@ -404,7 +402,7 @@ fn a_new_codex_sign_in_restarts_every_codex_pane_on_it_once_at_rest() {
         "the sign-in pane closed"
     );
 
-    wait_status(&mut c, talked, PaneStatus::Starting, WAIT);
+    assert!(eventually(WAIT, || runs_in(&sb, "codex", talked).len() == 2));
     wait_listed(&mut c, ws, talked, "status", &json!("idle"));
     let runs = runs_in(&sb, "codex", talked);
     assert_eq!(runs.len(), 2, "{runs:?}");

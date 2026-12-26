@@ -48,6 +48,7 @@ fn method_table_matches_call() {
             answer: Answer::No,
         }),
         Call::PaneResume(PaneRef { pane_id: 1 }),
+        Call::PaneUpdate(Empty {}),
         Call::SessionList(SessionListParams {
             workspace_id: 1,
             include_closed: true,

@@ -68,7 +68,7 @@ pub enum PaneCmd {
         /// When the data server decoded it; a KEY's bytes carry it to the pty writer for the P2 probe.
         received: Instant,
     },
-    /// Bytes for the pty as they are (`pane.answer` digits).
+    /// The user's `pane.answer`, for the pty as it is.
     Write(Vec<u8>),
     /// A new palette from `theme.set`.
     SetPalette(Palette),
@@ -76,12 +76,8 @@ pub enum PaneCmd {
     SetOptionAsMeta(OptionAsMeta),
     /// SIGHUP to the process group, SIGKILL after [`KILL_GRACE`] (Ruling R7).
     Kill,
-    /// Stop an agent process at rest ([`Agent::may_reload`]) for a relaunch onto its CLI's update: the pane turns
-    /// `starting`, and `stopped` is answered once the process exited and the terminal was reset, with no exit reported.
-    /// A busy pane drops `stopped` at once; one closed meanwhile drops it at the exit, which it reports as usual.
-    Reload(oneshot::Sender<()>),
-    /// The pane's CLI was signed in to another account (`account.switch`, `codex.sign_in`): once the agent is at rest, stop its process and relaunch it on the new sign-in, resuming its session when it has one.
-    ReloadAtRest,
+    /// The pane's CLI was updated or signed in to another account: once the agent is at rest, stop its process, with no exit reported, and relaunch it in place, resuming its session when it has one. Answers whether that is now; dropped without an agent process.
+    ReloadAtRest(oneshot::Sender<bool>),
     /// The process about to be spawned from this spec (`pane.resume`): prepares the agent integration for it.
     Launch(Box<LaunchSpec>),
     /// The spawn prepared by [`PaneCmd::Launch`] failed; the prepared agent integration is dropped.
@@ -376,20 +372,6 @@ impl PaneTask {
 
     /// Prepares the agent integration for the process about to start from `spec`; shells have none.
     fn prepare(&mut self, spec: &LaunchSpec) {
-        if spec.cli != self.cli {
-            self.cli = spec.cli;
-            self.default_title = match spec.cli {
-                Cli::Claude => "claude".to_owned(),
-                Cli::Codex => "codex".to_owned(),
-                Cli::Shell => spec
-                    .argv
-                    .first()
-                    .and_then(|p| std::path::Path::new(p).file_name())
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("shell")
-                    .to_owned(),
-            };
-        }
         let cli = match spec.cli {
             Cli::Claude => AgentCli::Claude,
             Cli::Codex => AgentCli::Codex,
@@ -473,6 +455,7 @@ impl PaneTask {
                 received,
             } => self.on_frame(client, frame, received, now),
             PaneCmd::Write(bytes) => {
+                self.user_typed(&bytes, now);
                 let enter = is_enter(&bytes);
                 self.write(bytes);
                 self.key_typed(enter, now);
@@ -484,14 +467,14 @@ impl PaneTask {
             }
             PaneCmd::SetOptionAsMeta(option) => self.engine.set_option_as_meta(option),
             PaneCmd::Kill => self.kill(now),
-            PaneCmd::Reload(stopped) => self.reload(stopped, now),
-            PaneCmd::ReloadAtRest => match self.agent.as_mut() {
+            PaneCmd::ReloadAtRest(answer) => match self.agent.as_mut() {
                 Some(agent) if self.exit_code.is_none() => {
-                    tracing::info!(
-                        pane_id = self.id,
-                        "the pane restarts on the new sign-in once at rest"
-                    );
                     agent.want_reload();
+                    let due = agent.reload_due(now);
+                    tracing::info!(pane_id = self.id, due, "the pane restarts once at rest");
+                    if answer.send(due).is_err() {
+                        tracing::debug!(pane_id = self.id, "nobody waited for the answer");
+                    }
                 }
                 _ => tracing::debug!(pane_id = self.id, "no agent process to restart"),
             },
@@ -516,29 +499,7 @@ impl PaneTask {
         }
     }
 
-    fn reload(&mut self, stopped: oneshot::Sender<()>, now: Instant) {
-        let at_rest = self.process.is_some()
-            && self.exit_code.is_none()
-            && self.reloading.is_none()
-            && self
-                .agent
-                .as_ref()
-                .is_some_and(|a| a.may_reload(&self.shared, now));
-        if !at_rest {
-            tracing::info!(
-                pane_id = self.id,
-                "the pane is busy or has no session to resume; its process stays on the CLI version it runs"
-            );
-            return;
-        }
-        tracing::info!(
-            pane_id = self.id,
-            "stopping the pane's process to resume it on its CLI's update"
-        );
-        self.stop_for_reload(stopped, now);
-    }
-
-    /// Starts the reload an account switch asked for ([`PaneCmd::ReloadAtRest`]) once the agent is at rest; [`launch::resume_reloaded`] relaunches the process after it exited.
+    /// Starts the reload asked for ([`PaneCmd::ReloadAtRest`]) once the agent is at rest; [`launch::resume_reloaded`] relaunches the process after it exited.
     fn reload_if_due(&mut self, now: Instant) {
         let due = self.process.is_some()
             && self.exit_code.is_none()
@@ -552,7 +513,7 @@ impl PaneTask {
             .as_ref()
             .is_some_and(|a| a.resumable(&self.shared));
         if let Err(e) = self.shared.registry().begin_reload(self.id) {
-            tracing::warn!(pane_id = self.id, error = %e.msg, "cannot restart the pane on the new sign-in");
+            tracing::warn!(pane_id = self.id, error = %e.msg, "cannot restart the pane");
             if let Some(agent) = self.agent.as_mut() {
                 agent.drop_reload();
             }
@@ -561,7 +522,7 @@ impl PaneTask {
         tracing::info!(
             pane_id = self.id,
             resume,
-            "stopping the pane's process to restart it on the new sign-in"
+            "stopping the pane's process to restart it"
         );
         let (stopped, exited) = oneshot::channel();
         self.stop_for_reload(stopped, now);
@@ -603,6 +564,26 @@ impl PaneTask {
                 "nobody waits to resume the reloaded pane; it stays starting"
             );
         }
+    }
+
+    /// The CLI had nothing saved for the session it was to resume, so it starts a new one in the pane.
+    fn start_afresh(&mut self, code: i32, now: Instant) {
+        tracing::info!(
+            pane_id = self.id,
+            code,
+            "the CLI could not resume the pane's session; starting it afresh"
+        );
+        if let Some(mut agent) = self.agent.take() {
+            agent.exit();
+        }
+        let (stopped, exited) = oneshot::channel();
+        self.finish_reload(stopped, now);
+        tokio::spawn(launch::resume_reloaded(
+            Arc::clone(&self.shared),
+            self.id,
+            exited,
+            false,
+        ));
     }
 
     fn kill(&mut self, now: Instant) {
@@ -1053,6 +1034,13 @@ impl PaneTask {
         {
             tracing::info!(pane_id = self.id, code, "the reloading process exited");
             self.finish_reload(stopped, now);
+            return;
+        }
+        if code != 0
+            && self.agent.as_ref().is_some_and(Agent::resume_refused)
+            && !self.shared.registry().closes_on_exit(self.id)
+        {
+            self.start_afresh(code, now);
             return;
         }
         self.after_change(now);

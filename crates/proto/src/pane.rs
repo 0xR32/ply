@@ -433,6 +433,16 @@ pub struct CodexAccounts {
     pub signing_in: Option<PaneId>,
 }
 
+/// What `pane.update` returns: the agent panes behind their CLI's installed version, by whether they restart on it now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Updating {
+    /// Panes at rest, which restart at once.
+    pub restarting: u32,
+    /// Panes that are busy or hold unsent typing, which restart once they are at rest.
+    pub waiting: u32,
+}
+
 /// How an `account.switch` or a `codex.sign_in` ended (`account.changed`, `codex.changed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

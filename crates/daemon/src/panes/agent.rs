@@ -8,7 +8,7 @@
 //! pane `running` is only a guess until the rollout's `task_started` confirms it: without one within
 //! [`TURN_START_WAIT`] the pane is `idle` again, and meanwhile the tailer looks for a thread `/new` may have started
 //! (R49). It also tracks the pane's [`Rest`] from every signal and the user's own input, so a reload asked for by an
-//! account switch ([`Agent::want_reload`]) or a CLI update waits until the process can stop without losing anything. It
+//! account switch or a CLI update ([`Agent::want_reload`]) waits until the process can stop without losing anything. It
 //! runs entirely on the pane task, one event at a time.
 
 use std::path::PathBuf;
@@ -131,15 +131,6 @@ impl Agent {
         )
     }
 
-    /// Whether the process can be stopped and its session resumed without losing a turn, a dialog or the user's unsent
-    /// typing ([`Rest::at_rest`]), and the pane's session is one the CLI can resume: this process took a prompt in it or
-    /// was launched to resume it (a session without a prompt has nothing saved to resume).
-    pub fn may_reload(&self, shared: &Shared, now: Instant) -> bool {
-        self.machine.status() == PaneStatus::Idle
-            && self.rest.at_rest(now)
-            && self.resumable(shared)
-    }
-
     /// Whether the pane's session is one the CLI can resume: this process took a prompt in it or was launched to resume it.
     pub fn resumable(&self, shared: &Shared) -> bool {
         let session = shared
@@ -147,6 +138,11 @@ impl Agent {
             .entry(self.pane_id)
             .and_then(|e| e.pane.session_ref.clone());
         session.is_some() && session == self.conversation
+    }
+
+    /// Whether the CLI refused the session this process was launched to resume: it ended before it was ready. Codex, `idle` from its first output on, only has sessions its rollout proves saved.
+    pub fn resume_refused(&self) -> bool {
+        self.conversation.is_some() && self.machine.status() == PaneStatus::Starting
     }
 
     /// Asks for the process to be stopped and relaunched once at rest, whatever its session.
@@ -279,6 +275,7 @@ impl Agent {
                         shared.registry().set_progress(self.pane_id, p);
                     }
                 }
+                AdapterSignal::Background(background) => self.rest.on_background(background),
                 AdapterSignal::Meta(meta) => {
                     let moved = shared.registry().set_meta(self.pane_id, &meta);
                     if let (true, Some(cwd)) = (moved, meta.cwd) {

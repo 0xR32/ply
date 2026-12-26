@@ -272,6 +272,28 @@ public struct CodexAccount: Codable, Equatable, Sendable {
     }
 }
 
+/// What `pane.update` answers: the agent panes behind their CLI's installed version.
+public struct Updating: Codable, Equatable, Sendable {
+    /// Those that restart at once, and those that do once they are at rest.
+    public var restarting: UInt32
+    public var waiting: UInt32
+
+    public init(restarting: UInt32, waiting: UInt32) {
+        self.restarting = restarting
+        self.waiting = waiting
+    }
+
+    public var summary: String {
+        func panes(_ n: UInt32) -> String { n == 1 ? "1 pane" : "\(n) panes" }
+        switch (restarting, waiting) {
+        case (0, 0): return "Claude and Codex are up to date in every pane"
+        case (_, 0): return "Updating \(panes(restarting))"
+        case (0, _): return "\(panes(waiting)) will update once idle with no unsent text"
+        default: return "Updating \(panes(restarting)) · \(waiting) more once idle with no unsent text"
+        }
+    }
+}
+
 public struct CodexAccounts: Codable, Equatable, Sendable {
     public var current: CodexAccount?
     public var signingIn: PaneID?

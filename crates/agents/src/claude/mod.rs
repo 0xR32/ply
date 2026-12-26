@@ -141,6 +141,7 @@ pub struct ClaudeSession {
     meta: SessionMeta,
     todos: TodoState,
     progress: Option<Progress>,
+    background: bool,
     stats: SessionStats,
 }
 
@@ -222,7 +223,18 @@ impl ClaudeSession {
                     _ => signals.push(status(StatusSignal::InputRequested { detail })),
                 }
             }
-            "Stop" | "StopFailure" => signals.push(status(StatusSignal::TurnComplete)),
+            "Stop" | "StopFailure" => {
+                let background = ["background_tasks", "session_crons"].iter().any(|key| {
+                    payload
+                        .get(key)
+                        .and_then(Value::as_array)
+                        .is_some_and(|work| !work.is_empty())
+                });
+                if background != std::mem::replace(&mut self.background, background) {
+                    signals.push(AdapterSignal::Background(background));
+                }
+                signals.push(status(StatusSignal::TurnComplete));
+            }
             "SessionEnd" => {
                 let reason = str_field(payload, "reason").map(str::to_owned);
                 signals.push(status(StatusSignal::SessionEnded { reason }));

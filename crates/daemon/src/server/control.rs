@@ -34,7 +34,7 @@ use crate::usage::UsageSources;
 /// Responses queued towards one connection's writer.
 pub const RESPONSE_CAPACITY: usize = 64;
 
-/// The `hello.client` of the app, whose connection moves idle agent panes to their CLI's update ([`launch::reload_updated`]).
+/// The `hello.client` of the app, whose connection moves the agent panes to their CLI's update ([`launch::reload_updated`]).
 pub const APP_CLIENT: &str = "ply-app";
 
 /// Accepts C1 connections until the task is aborted.
@@ -99,7 +99,8 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
     }
     tracing::debug!(conn, client = %hello.client, version = %hello.app_version, "C1 client connected");
     if hello.client == APP_CLIENT {
-        tokio::spawn(launch::reload_updated(Arc::clone(&shared)));
+        let shared = Arc::clone(&shared);
+        tokio::spawn(async move { launch::reload_updated(&shared).await });
     }
     let (tx, rx) = mpsc::channel(RESPONSE_CAPACITY);
     let writer = tokio::spawn(write_loop(wr, rx, events, conn));
@@ -291,6 +292,7 @@ async fn dispatch(shared: &Arc<Shared>, call: Call) -> Result<Value, ErrorBody> 
         Call::PaneClose(p) => close(shared, p).await,
         Call::PaneAnswer(p) => answer(shared, p).await,
         Call::PaneResume(p) => ok(&launch::resume(shared, p.pane_id).await?),
+        Call::PaneUpdate(Empty {}) => ok(&launch::reload_updated(shared).await),
         Call::SessionList(p) => {
             let sessions = shared
                 .registry()

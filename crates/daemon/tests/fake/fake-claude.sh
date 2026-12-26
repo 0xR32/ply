@@ -42,6 +42,10 @@ if [ -n "$worktree" ]; then
 fi
 cwd=$(pwd -P)
 printf 'launch pane=%s cwd=%s argv=%s\n' "$PLY_PANE_ID" "$cwd" "$args" >> "$HOME/fake-claude.log"
+if [ -n "$resume" ] && [ -f "$HOME/fake-claude-unsaved" ]; then
+  printf 'No conversation found with session ID: %s\r\n' "$resume"
+  exit 1
+fi
 sid=${resume:-00000000-0000-4000-8000-$(printf '%012d' "$PLY_PANE_ID")}
 source=startup
 [ -n "$resume" ] && source=resume

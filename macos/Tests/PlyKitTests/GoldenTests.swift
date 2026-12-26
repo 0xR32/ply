@@ -59,6 +59,15 @@ func json(_ d: Data) throws -> JSONValue {
     }
 }
 
+@Test func anUpdateSaysWhatHappensToEveryPane() {
+    func said(_ restarting: UInt32, _ waiting: UInt32) -> String { Updating(restarting: restarting, waiting: waiting).summary }
+    #expect(said(0, 0) == "Claude and Codex are up to date in every pane")
+    #expect(said(1, 0) == "Updating 1 pane")
+    #expect(said(3, 0) == "Updating 3 panes")
+    #expect(said(0, 1) == "1 pane will update once idle with no unsent text")
+    #expect(said(2, 1) == "Updating 2 panes · 1 more once idle with no unsent text")
+}
+
 @Suite struct C1Goldens {
     static let calls: [(String, UInt64, Call)] = {
         let account = ClaudeAccount(email: "someone@example.com", orgId: "00000000-0000-4000-8000-0000000000a2", orgName: "Example Team", plan: "team")
@@ -86,6 +95,7 @@ func json(_ d: Data) throws -> JSONValue {
             ("pane.create", 4, .paneCreate(workspaceId: 1, tabId: 1, cli: .claude, cwd: "/Users/example/project", worktree: WorktreeOption(name: "feature-x"), prompt: "Explain the build")),
             ("pane.list", 3, .paneList(workspaceId: 1)),
             ("pane.resume", 7, .paneResume(paneId: 2)),
+            ("pane.update", 33, .paneUpdate),
             ("session.list", 8, .sessionList(workspaceId: 1, includeClosed: true)),
             ("settings.get", 12, .settingsGet),
             ("settings.set", 13, .settingsSet(settings)),
@@ -131,6 +141,7 @@ func json(_ d: Data) throws -> JSONValue {
         _ = try r("res.ok.accounts.json").decode(ClaudeAccounts.self)
         _ = try r("res.ok.codex.json").decode(CodexAccounts.self)
         _ = try r("res.ok.codex.api_key.json").decode(CodexAccounts.self)
+        #expect(try r("res.ok.updating.json").decode(Updating.self) == Updating(restarting: 3, waiting: 1))
         _ = try r("res.ok.usage.json").decode(Usage.self)
     }
 }

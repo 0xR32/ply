@@ -1,6 +1,6 @@
 //! Session resume (spec 6.2, 6.3 `lost`, 11.3, WP9): journey J6 with the fake CLIs (kill plyd, restart it, the panes
 //! show `lost`, `pane.resume` brings them back), a resumed Claude pane started with `--worktree` relaunching with the
-//! same option and directory, a pane without a session id reopening as a fresh shell, and F3 (finished sessions stay
+//! same option and directory, a pane without a conversation starting its CLI afresh, and F3 (finished sessions stay
 //! in `session.list {include_closed:true}` with status, times and exit codes across app and plyd restarts).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -230,6 +230,53 @@ fn a_restart_resumes_the_agent_sessions_by_itself() {
 }
 
 #[test]
+fn a_restart_brings_an_empty_agent_pane_back_as_its_own_cli() {
+    let sb = Sandbox::new("emptyback");
+    install(&sb);
+    hook_program();
+    let mut plyd = sb.start();
+    let (mut c, ws) = sb.control();
+    let claude = create(&mut c, ws, json!({"cli": "claude", "cwd": sb.home}));
+    let codex = create(&mut c, ws, json!({"cli": "codex", "cwd": sb.home}));
+    wait_listed(
+        &mut c,
+        ws,
+        claude,
+        "session_ref",
+        &json!(claude_session(claude)),
+    );
+    wait_listed(&mut c, ws, codex, "status", &json!("idle"));
+    drop(c);
+
+    plyd.child.kill().unwrap();
+    plyd.child.wait().unwrap();
+    std::fs::write(sb.home.join("fake-claude-unsaved"), "").unwrap();
+    let _plyd = sb.start();
+    let mut c = Control::connect(&sb.control_socket()).unwrap();
+    // Claude Code refuses the resume first; Codex never named a thread to resume.
+    for (pane, cli, runs) in [(claude, "claude", 3), (codex, "codex", 2)] {
+        assert!(
+            eventually(WAIT, || launches(&sb, cli).len() == runs),
+            "{cli}: {:?}",
+            launches(&sb, cli)
+        );
+        wait_listed(&mut c, ws, pane, "status", &json!("idle"));
+        let run = &launches(&sb, cli)[runs - 1];
+        assert!(!run.contains("resume"), "nothing to resume: {run}");
+        let p = listed(&mut c, ws, pane);
+        assert_eq!(p["cli"], cli, "not a shell in its place: {p}");
+        assert_eq!(p["exit_code"], Value::Null, "{p}");
+    }
+    let (mut d, first) = Data::attach(&sb.data_socket(), claude, 80, 24).unwrap();
+    d.apply(&first, true).unwrap();
+    assert!(
+        !d.shows("No conversation found"),
+        "the refused resume leaves nothing on screen: {:?}",
+        d.screen()
+    );
+}
+
+#[test]
 fn a_login_shell_too_slow_at_startup_still_gives_the_resume_its_path() {
     let sb = Sandbox::new("slowshell");
     install(&sb);
@@ -274,7 +321,7 @@ fn a_login_shell_too_slow_at_startup_still_gives_the_resume_its_path() {
 }
 
 #[test]
-fn a_pane_without_a_session_id_reopens_as_a_fresh_shell_by_itself() {
+fn a_restart_does_not_send_the_first_prompt_of_a_session_that_never_started_again() {
     let sb = Sandbox::new("fresh");
     install(&sb);
     hook_program();
@@ -292,19 +339,14 @@ fn a_pane_without_a_session_id_reopens_as_a_fresh_shell_by_itself() {
     plyd.child.wait().unwrap();
     let _plyd = sb.start();
     let mut c = Control::connect(&sb.control_socket()).unwrap();
-    wait_listed(&mut c, ws, pane, "cli", &json!("shell"));
     wait_listed(&mut c, ws, pane, "status", &json!("idle"));
-    assert_eq!(launches(&sb, "claude").len(), 1, "claude was not run again");
-    let mut d = sb.attach_ready(pane);
-    d.input(b"echo shell-$((6*7))\r").unwrap();
-    assert!(d.pump_until(WAIT, |d| d.shows("shell-42")).unwrap());
-    let sessions = c
-        .call(
-            "session.list",
-            json!({"workspace_id": ws, "include_closed": true}),
-        )
-        .unwrap();
-    assert_eq!(sessions[0]["cli"], "shell");
+    assert_eq!(listed(&mut c, ws, pane)["cli"], "claude");
+    let runs = launches(&sb, "claude");
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert!(
+        !runs[1].contains(WAIT_FOR_START) && !runs[1].contains("--resume"),
+        "{runs:?}"
+    );
 }
 
 #[test]

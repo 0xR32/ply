@@ -145,6 +145,8 @@ pub enum AdapterSignal {
     Progress(Option<Progress>),
     /// The session metadata changed; carries the full new value for `pane.meta` and the database.
     Meta(SessionMeta),
+    /// Whether work in the background or a scheduled wakeup will start another turn by itself, which stopping the process would lose; sent when it changes.
+    Background(bool),
     /// Codex notify named this thread and the pane has no rollout yet: tail `rollout-*-<thread_id>.jsonl` if it exists (R28).
     FindRollout {
         /// The notify's `thread-id`.

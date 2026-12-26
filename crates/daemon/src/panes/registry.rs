@@ -507,7 +507,7 @@ impl Registry {
         Ok(entry.pane.clone())
     }
 
-    /// Starts reloading the `idle` pane `id` onto its CLI's update: marks it resuming, so `pane.resume` and a second reload are refused until [`Registry::end_resume`].
+    /// Starts reloading the `idle` pane `id`: marks it resuming, so `pane.resume` and a second reload are refused until [`Registry::end_resume`].
     /// Fails with `not_found`, or `invalid_state` when the pane is not idle, is resuming or is closing.
     pub fn begin_reload(&mut self, id: PaneId) -> MethodResult<()> {
         let entry = self
@@ -711,23 +711,6 @@ impl Registry {
             pane_id: id,
             progress,
         }));
-    }
-
-    /// Makes the pane run `cli` from now on, titled `title`, and announces the whole record again with `pane.added` (no other event carries `cli`); `pane.resume` reopens a pane without a session as a shell.
-    pub fn set_cli(&mut self, id: PaneId, cli: Cli, title: &str) {
-        let Some(entry) = self.panes.get_mut(&id) else {
-            return;
-        };
-        entry.pane.cli = cli;
-        entry.pane.title = title.to_owned();
-        entry.pane.progress = None;
-        entry.pane.model_seen = None;
-        let pane = entry.pane.clone();
-        let announced = entry.announced;
-        self.store(&pane);
-        if announced {
-            self.emit(Event::PaneAdded(Box::new(pane)));
-        }
     }
 
     fn emit_meta(&self, pane: &Pane) {
@@ -1238,28 +1221,6 @@ mod tests {
         assert_eq!(layout.active_tab_id, Some(a.tab_id));
         reg.announce(b.id, tx);
         assert_eq!(reg.layout(1).unwrap().tabs[0].pane_ids, [a.id, b.id]);
-    }
-
-    #[test]
-    fn a_pane_reopened_as_a_shell_is_announced_again_whole() {
-        let (mut reg, mut rx) = registry();
-        let mut new = new_pane(None, "/Users/example");
-        new.cli = Cli::Claude;
-        let a = reg.insert_pane(&new, 10).unwrap();
-        reg.set_cli(a.id, Cli::Shell, "zsh");
-        assert!(
-            rx.try_recv().is_err(),
-            "an unannounced pane is not announced by it"
-        );
-        let (tx, _handle) = mpsc::channel(1);
-        reg.announce(a.id, tx);
-        let _added = rx.try_recv().unwrap();
-        reg.set_cli(a.id, Cli::Shell, "zsh");
-        assert!(matches!(
-            rx.try_recv(),
-            Ok(Event::PaneAdded(p)) if p.id == a.id && p.cli == Cli::Shell && p.title == "zsh"
-        ));
-        assert_eq!(reg.sessions(1, false).unwrap()[0].cli, Cli::Shell);
     }
 
     #[test]

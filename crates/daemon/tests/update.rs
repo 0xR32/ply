@@ -1,6 +1,6 @@
-//! A CLI updated under running panes: when the app connects, an agent pane at rest whose process runs another version
-//! than the one its CLI's install now names is relaunched onto it through the CLI's own resume; a busy pane waits for
-//! the next connection, and a pane holding the user's unsent typing is left alone.
+//! A CLI updated under running panes: when the app connects or sends `pane.update`, every agent pane whose process runs
+//! another version than the one its CLI's install now names is relaunched onto it in place once it is at rest, through
+//! the CLI's own resume, or afresh when its session has no prompt yet.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -116,7 +116,7 @@ fn install_codex(sb: &Sandbox, version: &str) {
 }
 
 #[test]
-fn an_idle_pane_moves_to_its_clis_update_when_the_app_connects_and_a_busy_one_at_the_next() {
+fn an_idle_pane_moves_to_its_clis_update_when_the_app_connects_and_a_busy_one_once_it_is_done() {
     let sb = Sandbox::new("upd");
     install(&sb);
     hook_program();
@@ -188,7 +188,6 @@ fn an_idle_pane_moves_to_its_clis_update_when_the_app_connects_and_a_busy_one_at
         1,
         "a running pane is not stopped"
     );
-    assert_eq!(listed(&mut c, ws, busy)["status"], "running");
     assert_eq!(listed(&mut c, ws, shell)["status"], "idle");
 
     let _again = Control::connect_as(&sb.control_socket(), "ply-app").unwrap();
@@ -200,14 +199,6 @@ fn an_idle_pane_moves_to_its_clis_update_when_the_app_connects_and_a_busy_one_at
     );
 
     Fake::ready(&sb, busy).hook("Stop", &claude_payload(busy, &sb.home, "Stop", json!({})));
-    wait_listed(&mut c, ws, busy, "status", &json!("idle"));
-    stays(&mut c, busy);
-    assert_eq!(
-        runs_of(&sb, "claude", busy).len(),
-        1,
-        "no reload while the app stays open"
-    );
-    let _reopened = Control::connect_as(&sb.control_socket(), "ply-app").unwrap();
     wait_status(&mut c, busy, PaneStatus::Starting, WAIT);
     wait_status(&mut c, busy, PaneStatus::Idle, WAIT);
     let runs = runs_of(&sb, "claude", busy);
@@ -244,8 +235,6 @@ fn unsent_typing_keeps_a_pane_on_its_old_version_until_it_is_cleared() {
     assert_eq!(runs_of(&sb, "claude", pane).len(), 1);
 
     d.input(b"\x15").unwrap();
-    std::thread::sleep(SETTLED);
-    let _reopened = Control::connect_as(&sb.control_socket(), "ply-app").unwrap();
     wait_status(&mut c, pane, PaneStatus::Starting, WAIT);
     wait_status(&mut c, pane, PaneStatus::Idle, WAIT);
     assert_eq!(
@@ -288,17 +277,20 @@ fn a_codex_pane_follows_an_in_place_update_of_its_package() {
 }
 
 #[test]
-fn a_session_without_a_prompt_stays_since_its_cli_has_nothing_to_resume() {
+fn a_pane_without_a_conversation_starts_afresh_on_the_update_in_its_place() {
     let sb = Sandbox::new("updnew");
     install(&sb);
     hook_program();
     install_claude(&sb, "2.1.300");
+    install_codex(&sb, "0.160.0");
     let _plyd = sb.start();
     let (mut c, ws) = sb.control();
     let fresh = create(&mut c, ws, "claude", &sb.home);
     let cleared = create(&mut c, ws, "claude", &sb.home);
-    wait_listed(&mut c, ws, fresh, "status", &json!("idle"));
-    wait_listed(&mut c, ws, cleared, "status", &json!("idle"));
+    let codex = create(&mut c, ws, "codex", &sb.home);
+    for pane in [fresh, cleared, codex] {
+        wait_listed(&mut c, ws, pane, "status", &json!("idle"));
+    }
     take_turn(&sb, &mut c, ws, cleared);
     let after_clear = "00000000-0000-4000-8000-0000000000cc";
     let mut start = claude_payload(
@@ -310,12 +302,148 @@ fn a_session_without_a_prompt_stays_since_its_cli_has_nothing_to_resume() {
     start["session_id"] = json!(after_clear);
     Fake::ready(&sb, cleared).hook("SessionStart", &start);
     wait_listed(&mut c, ws, cleared, "session_ref", &json!(after_clear));
+    let places = c.call("layout.get", json!({"workspace_id": ws})).unwrap();
+
+    install_claude(&sb, "2.1.301");
+    install_codex(&sb, "0.161.0");
+    let _app = Control::connect_as(&sb.control_socket(), "ply-app").unwrap();
+    for (pane, cli) in [(fresh, "claude"), (cleared, "claude"), (codex, "codex")] {
+        assert!(
+            eventually(WAIT, || runs_of(&sb, cli, pane).len() == 2),
+            "pane {pane} was not restarted"
+        );
+        wait_listed(&mut c, ws, pane, "status", &json!("idle"));
+        assert_eq!(listed(&mut c, ws, pane)["cli"], cli);
+        let run = &runs_of(&sb, cli, pane)[1];
+        assert!(!run.contains("resume"), "nothing to resume: {run}");
+    }
+    assert_eq!(
+        c.call("layout.get", json!({"workspace_id": ws})).unwrap(),
+        places,
+        "the same panes in the same places"
+    );
+}
+
+#[test]
+fn a_pane_whose_background_work_would_wake_it_waits_until_that_is_done() {
+    let sb = Sandbox::new("updbg");
+    install(&sb);
+    hook_program();
+    install_claude(&sb, "2.1.300");
+    let _plyd = sb.start();
+    let (mut c, ws) = sb.control();
+    let task = create(&mut c, ws, "claude", &sb.home);
+    let wakeup = create(&mut c, ws, "claude", &sb.home);
+    let stop = |pane: u64, extra: Value| {
+        Fake::ready(&sb, pane).hook("Stop", &claude_payload(pane, &sb.home, "Stop", extra));
+    };
+    for pane in [task, wakeup] {
+        wait_listed(&mut c, ws, pane, "status", &json!("idle"));
+        take_turn(&sb, &mut c, ws, pane);
+    }
+    let running =
+        json!([{"id": "b1", "type": "shell", "status": "running", "description": "build"}]);
+    let later =
+        json!([{"id": "c1", "schedule": "5 9 26 12 *", "recurring": false, "prompt": "check"}]);
+    stop(
+        task,
+        json!({"background_tasks": running, "session_crons": []}),
+    );
+    stop(
+        wakeup,
+        json!({"background_tasks": [], "session_crons": later}),
+    );
+    std::thread::sleep(SETTLED);
+
+    install_claude(&sb, "2.1.301");
+    let _app = Control::connect_as(&sb.control_socket(), "ply-app").unwrap();
+    stays(&mut c, task);
+    for pane in [task, wakeup] {
+        assert_eq!(runs_of(&sb, "claude", pane).len(), 1, "pane {pane}");
+        stop(pane, json!({"background_tasks": [], "session_crons": []}));
+        assert!(
+            eventually(WAIT, || runs_of(&sb, "claude", pane).len() == 2),
+            "pane {pane} did not move once its background work was done"
+        );
+    }
+}
+
+#[test]
+fn a_silent_turn_is_not_cut_short_unless_the_user_ended_it() {
+    let sb = Sandbox::new("updsil");
+    install(&sb);
+    hook_program();
+    install_claude(&sb, "2.1.300");
+    let _plyd = sb.start();
+    let (mut c, ws) = sb.control();
+    let silent = create(&mut c, ws, "claude", &sb.home);
+    let denied = create(&mut c, ws, "claude", &sb.home);
+    let hook = |pane: u64, event: &str, extra: Value| {
+        Fake::ready(&sb, pane).hook(event, &claude_payload(pane, &sb.home, event, extra));
+    };
+    for pane in [silent, denied] {
+        wait_listed(&mut c, ws, pane, "status", &json!("idle"));
+        hook(pane, "UserPromptSubmit", json!({"prompt": "a long job"}));
+        wait_listed(&mut c, ws, pane, "status", &json!("running"));
+    }
+    let asked = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+    hook(denied, "PermissionRequest", asked);
+    wait_listed(&mut c, ws, denied, "status", &json!("waiting_permission"));
+    c.call("pane.answer", json!({"pane_id": denied, "answer": "no"}))
+        .unwrap();
+    for pane in [silent, denied] {
+        wait_listed(&mut c, ws, pane, "status", &json!("idle"));
+    }
 
     install_claude(&sb, "2.1.301");
     std::thread::sleep(SETTLED);
-    let _app = Control::connect_as(&sb.control_socket(), "ply-app").unwrap();
-    stays(&mut c, fresh);
-    stays(&mut c, cleared);
-    assert_eq!(runs_of(&sb, "claude", fresh).len(), 1);
-    assert_eq!(runs_of(&sb, "claude", cleared).len(), 1);
+    let told = c.call("pane.update", json!({})).unwrap();
+    assert_eq!(told, json!({"restarting": 1, "waiting": 1}));
+    assert!(eventually(WAIT, || runs_of(&sb, "claude", denied).len() == 2));
+    assert_eq!(runs_of(&sb, "claude", silent).len(), 1);
+    hook(silent, "Stop", json!({}));
+    assert!(eventually(WAIT, || runs_of(&sb, "claude", silent).len() == 2));
+}
+
+#[test]
+fn pane_update_moves_every_pane_behind_its_cli_and_says_how_many_wait() {
+    let sb = Sandbox::new("updkey");
+    install(&sb);
+    hook_program();
+    install_claude(&sb, "2.1.300");
+    install_codex(&sb, "0.160.0");
+    let _plyd = sb.start();
+    let (mut c, ws) = sb.control();
+    let idle = create(&mut c, ws, "claude", &sb.home);
+    let busy = create(&mut c, ws, "claude", &sb.home);
+    let codex = create(&mut c, ws, "codex", &sb.home);
+    let _shell = create(&mut c, ws, "shell", &sb.home);
+    for pane in [idle, busy, codex] {
+        wait_listed(&mut c, ws, pane, "status", &json!("idle"));
+    }
+    Fake::ready(&sb, busy).hook(
+        "UserPromptSubmit",
+        &claude_payload(
+            busy,
+            &sb.home,
+            "UserPromptSubmit",
+            json!({"prompt": "a long job"}),
+        ),
+    );
+    wait_listed(&mut c, ws, busy, "status", &json!("running"));
+    let current = c.call("pane.update", json!({})).unwrap();
+    assert_eq!(current, json!({"restarting": 0, "waiting": 0}));
+
+    install_claude(&sb, "2.1.301");
+    install_codex(&sb, "0.161.0");
+    std::thread::sleep(SETTLED);
+    let moved = c.call("pane.update", json!({})).unwrap();
+    assert_eq!(moved, json!({"restarting": 2, "waiting": 1}));
+    for (pane, cli) in [(idle, "claude"), (codex, "codex")] {
+        assert!(eventually(WAIT, || runs_of(&sb, cli, pane).len() == 2));
+        wait_listed(&mut c, ws, pane, "status", &json!("idle"));
+    }
+    let again = c.call("pane.update", json!({})).unwrap();
+    assert_eq!(again, json!({"restarting": 0, "waiting": 1}), "still busy");
+    assert_eq!(runs_of(&sb, "claude", busy).len(), 1);
 }

@@ -2,9 +2,13 @@
 //! the user's unsent typing, which a reload onto the CLI's update or a new sign-in waits for.
 //!
 //! A pane is at rest once it has been `idle` for [`SETTLE`], [`SETTLE`] has passed since the user's last key or paste
-//! ([`SETTLE_AFTER_ENTER`] after an Enter, so their own prompt goes first), and its input holds nothing the user typed
-//! since their last prompt: any key, raw input or paste of theirs marks the input as typed, except a bare Enter and keys
-//! that answer the CLI's dialog or question. Only Ctrl+C, Ctrl+U, the CLI acknowledging a prompt
+//! ([`SETTLE_AFTER_ENTER`] after an Enter, so their own prompt goes first), nothing it started in the background will
+//! wake it, and its input holds nothing the user typed since their last prompt. A pane `idle` only because its turn went
+//! silent may still run it, so it counts once the turn's end is reported or the user stopped it with Esc or Ctrl+C,
+//! which Claude Code does not report.
+//!
+//! Any key, raw input or paste of the user's marks the input as typed, except keys that add no text (Enter alone, ⇧Tab,
+//! paging) and those that answer the CLI's dialog or question. Only Ctrl+C, Ctrl+U, the CLI acknowledging a prompt
 //! (`Adapter::acknowledges_prompt`) or starting a new session clears it; the user's Enter does not, since it may add a
 //! line to a draft or open a local command's picker. Plain data, driven by one pane task.
 
@@ -23,9 +27,12 @@ pub const SETTLE_AFTER_ENTER: Duration = Duration::from_secs(3);
 #[derive(Debug)]
 pub struct Rest {
     status: PaneStatus,
+    /// Since when the pane is `idle` with its turn over.
     idle_since: Option<Instant>,
     quiet_until: Option<Instant>,
     typed: bool,
+    background: bool,
+    interrupted: bool,
 }
 
 /// Whether bytes written for one key clear the CLI's input: Ctrl+C or Ctrl+U, in the legacy or the kitty encoding.
@@ -36,9 +43,17 @@ fn clears_input(bytes: &[u8]) -> bool {
         || bytes.starts_with(b"\x1b[117;5u")
 }
 
-/// Whether the bytes are Enter alone, which puts no text into an empty input.
-fn bare_enter(bytes: &[u8]) -> bool {
-    bytes == b"\r" || bytes == b"\x1b[13u"
+/// Whether the bytes are a key that stops the CLI's turn: Esc or Ctrl+C.
+fn interrupts(bytes: &[u8]) -> bool {
+    matches!(bytes, b"\x1b" | b"\x1b[27u" | b"\x03") || bytes.starts_with(b"\x1b[99;5u")
+}
+
+/// Whether the bytes are a key that puts no text into the input: Enter alone in an empty one, ⇧Tab (the CLI's mode), Page Up and Page Down.
+fn adds_no_text(bytes: &[u8]) -> bool {
+    matches!(
+        bytes,
+        b"\r" | b"\x1b[13u" | b"\x1b[Z" | b"\x1b[9;2u" | b"\x1b[5~" | b"\x1b[6~"
+    )
 }
 
 impl Rest {
@@ -49,6 +64,8 @@ impl Rest {
             idle_since: (status == PaneStatus::Idle).then_some(now),
             quiet_until: None,
             typed: false,
+            background: false,
+            interrupted: false,
         }
     }
 
@@ -57,9 +74,9 @@ impl Rest {
         self.rest_at().is_some_and(|at| at <= now)
     }
 
-    /// When [`Rest::at_rest`] turns true if nothing else happens; `None` while the pane is not idle or the user's typing is in its input.
+    /// When [`Rest::at_rest`] turns true if nothing else happens; `None` while the pane is not idle, may still run its turn, has work in the background or holds the user's typing.
     pub fn rest_at(&self) -> Option<Instant> {
-        if self.typed {
+        if self.typed || self.background {
             return None;
         }
         let settled = self.idle_since? + SETTLE;
@@ -75,18 +92,38 @@ impl Rest {
         now: Instant,
     ) {
         self.status = status;
-        self.idle_since = (status == PaneStatus::Idle).then(|| self.idle_since.unwrap_or(now));
+        let ended = match signal {
+            StatusSignal::Ready | StatusSignal::TurnComplete | StatusSignal::NoTurnStarted => true,
+            StatusSignal::QuietTimeout => self.interrupted,
+            _ => self.idle_since.is_some(),
+        };
+        self.idle_since =
+            (status == PaneStatus::Idle && ended).then(|| self.idle_since.unwrap_or(now));
+        if acknowledges {
+            self.interrupted = false;
+        }
         if acknowledges || matches!(signal, StatusSignal::Ready) {
             self.typed = false;
         }
+    }
+
+    /// Whether the CLI's own background work will start another turn (`AdapterSignal::Background`).
+    pub fn on_background(&mut self, background: bool) {
+        self.background = background;
     }
 
     /// Bytes the user's own key or raw input wrote to the pty.
     pub fn on_user_input(&mut self, bytes: &[u8], now: Instant) {
         if clears_input(bytes) {
             self.typed = false;
-        } else if !self.answering() && !bare_enter(bytes) {
+        } else if !self.answering() && !adds_no_text(bytes) {
             self.typed = true;
+        }
+        if interrupts(bytes) {
+            self.interrupted = true;
+            if self.status == PaneStatus::Idle {
+                self.idle_since.get_or_insert(now);
+            }
         }
         let quiet = if crate::osc::is_enter(bytes) {
             SETTLE_AFTER_ENTER
@@ -188,6 +225,98 @@ mod tests {
             !r.at_rest(at(t0, 5000)),
             "Esc can bring an interrupted prompt back into the input"
         );
+    }
+
+    #[test]
+    fn keys_that_add_no_text_are_not_typing_and_keep_a_draft() {
+        let t0 = Instant::now();
+        for key in [&b"\x1b[Z"[..], b"\x1b[9;2u", b"\x1b[5~", b"\x1b[6~"] {
+            let mut r = idle(t0);
+            r.on_user_input(key, t0);
+            assert!(r.at_rest(at(t0, 1000)), "{key:?} adds nothing");
+            r.on_user_input(b"draft", t0);
+            r.on_user_input(key, t0);
+            assert!(!r.at_rest(at(t0, 5000)), "{key:?} clears nothing");
+        }
+    }
+
+    #[test]
+    fn work_in_the_background_holds_the_pane_until_it_is_done() {
+        let t0 = Instant::now();
+        let mut r = idle(t0);
+        r.on_background(true);
+        assert!(!r.at_rest(at(t0, 60_000)));
+        r.on_background(false);
+        assert!(r.at_rest(at(t0, 60_000)));
+    }
+
+    #[test]
+    fn silence_ends_no_turn_unless_the_user_interrupted_it() {
+        let t0 = Instant::now();
+        let turn =
+            |r: &mut Rest, signal_, status, ms| signal(r, signal_, false, status, at(t0, ms));
+        let running = || {
+            let mut r = idle(t0);
+            signal(
+                &mut r,
+                &StatusSignal::PromptSubmitted,
+                true,
+                PaneStatus::Running,
+                t0,
+            );
+            r
+        };
+
+        let mut r = running();
+        turn(&mut r, &StatusSignal::QuietTimeout, PaneStatus::Idle, 5000);
+        assert!(!r.at_rest(at(t0, 60_000)), "the turn may still run");
+        r.on_user_input(b"\x1b[5~", at(t0, 60_000));
+        turn(&mut r, &StatusSignal::KeyTyped, PaneStatus::Idle, 60_000);
+        assert!(!r.at_rest(at(t0, 70_000)), "a key that ends nothing");
+        turn(
+            &mut r,
+            &StatusSignal::TurnComplete,
+            PaneStatus::Idle,
+            70_000,
+        );
+        assert_eq!(r.rest_at(), Some(at(t0, 71_000)), "its Stop came after all");
+
+        for stop in [&b"\x03"[..], b"\x1b[99;5u", b"\x1b", b"\x1b[27u"] {
+            let mut before = running();
+            before.on_user_input(stop, at(t0, 1000));
+            turn(
+                &mut before,
+                &StatusSignal::QuietTimeout,
+                PaneStatus::Idle,
+                6000,
+            );
+            let mut after = running();
+            turn(
+                &mut after,
+                &StatusSignal::QuietTimeout,
+                PaneStatus::Idle,
+                5000,
+            );
+            after.on_user_input(stop, at(t0, 6000));
+            for mut r in [before, after] {
+                r.on_user_input(b"\x15", at(t0, 7000));
+                assert!(r.at_rest(at(t0, 8000)), "{stop:?} ends the turn");
+                signal(
+                    &mut r,
+                    &StatusSignal::PromptSubmitted,
+                    true,
+                    PaneStatus::Running,
+                    at(t0, 9000),
+                );
+                turn(
+                    &mut r,
+                    &StatusSignal::QuietTimeout,
+                    PaneStatus::Idle,
+                    14_000,
+                );
+                assert!(!r.at_rest(at(t0, 60_000)), "but not the next one");
+            }
+        }
     }
 
     #[test]

@@ -11,8 +11,8 @@
 //!
 //! `pane.resume` (spec 6.2, 11.3, WP9) relaunches a `lost` pane into the same pane and terminal: an agent pane with a
 //! stored session id runs its CLI again from `launch.json` with `--resume <session_id>` (Claude) or `resume
-//! <thread_uuid>` (Codex), in the stored directory and with the original `--worktree` option; a pane without a session
-//! id (a shell, or an agent that never reported one) reopens as a fresh login shell in its last directory.
+//! <thread_uuid>` (Codex), in the stored directory and with the original `--worktree` option; one that never reported a
+//! session, or whose CLI saved nothing of it, starts its CLI afresh there, and a shell reopens in its last directory.
 
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write};
@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use ply_agents::{CliVersion, LAUNCH_FILE, LaunchRequest, LaunchSpec, adapter};
 use ply_proto::control::{ErrorCode, PaneCreateParams};
-use ply_proto::pane::{AgentCli, Cli, Pane, PaneId, PaneStatus, Settings};
+use ply_proto::pane::{AgentCli, Cli, Pane, PaneId, PaneStatus, Settings, Updating};
 use ply_term::{Engine, Palette};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -31,7 +31,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::branch;
 use crate::daemon::{Shared, unix_now};
 use crate::panes::pane::{PaneCmd, PaneSeed, Started, fallback_palette, spawn_task};
-use crate::panes::registry::{MethodResult, NewPane, internal_for, refuse};
+use crate::panes::registry::{MethodResult, NewPane, PaneEntry, internal_for, refuse};
 use crate::paths::create_private_dir;
 use crate::pty::{Geometry, SpawnSpec, spawn_pane};
 
@@ -293,80 +293,57 @@ async fn end_relaunch(
     shared.update_power();
 }
 
-/// When the app connects: moves each agent pane whose process runs another version of its CLI than the install on the
-/// login `PATH` now names onto that version, through the CLI's resume, if the pane is at rest and has a session id. A
-/// busy pane keeps its process until a later connection; a version unknown or below the minimum reloads nothing.
-pub async fn reload_updated(shared: Arc<Shared>) {
-    let panes: Vec<(PaneId, AgentCli, CliVersion)> = {
-        let reg = shared.registry();
-        reg.live_panes()
-            .into_iter()
-            .filter_map(|id| {
-                let entry = reg.entry(id)?;
-                let cli = agent_cli(entry.pane.cli)?;
-                let at_rest = entry.pane.status == PaneStatus::Idle
-                    && entry.pane.session_ref.is_some()
-                    && !entry.resuming;
-                if !at_rest {
-                    return None;
-                }
-                Some((id, cli, entry.cli_version.clone()?))
-            })
-            .collect()
-    };
+/// Moves every agent pane whose process runs another version of its CLI than the install on the login `PATH` now names
+/// onto that version, each once at rest; a version unknown or below the minimum moves no pane.
+pub async fn reload_updated(shared: &Shared) -> Updating {
     let mut installed = Vec::new();
     for cli in [AgentCli::Claude, AgentCli::Codex] {
-        if panes.iter().any(|&(_, c, _)| c == cli)
-            && let Some(version) = installed_version(&shared, cli).await
-        {
+        if let Some(version) = installed_version(shared, cli).await {
             installed.push((cli, version));
         }
     }
-    for (pane_id, cli, running) in panes {
-        let Some((_, update)) = installed.iter().find(|&&(c, _)| c == cli) else {
-            continue;
-        };
-        if *update == running {
-            continue;
-        }
-        let update = update.clone();
-        let shared = Arc::clone(&shared);
-        tokio::spawn(async move {
-            match reload(&shared, pane_id).await {
-                Ok(true) => {
-                    tracing::info!(pane_id, from = %running, to = %update, "resumed the pane on its CLI's update");
-                }
-                Ok(false) => {
-                    tracing::info!(pane_id, from = %running, to = %update, "the pane was busy; it moves to its CLI's update at a later app start");
-                }
-                Err(e) => {
-                    tracing::warn!(pane_id, from = %running, to = %update, error = %e.msg, "cannot move the pane to its CLI's update");
-                }
-            }
-        });
+    let updating = reload_at_rest(shared, |entry| {
+        !entry.resuming
+            && installed.iter().any(|(cli, version)| {
+                agent_cli(entry.pane.cli) == Some(*cli)
+                    && entry.cli_version.as_ref().is_some_and(|v| v != version)
+            })
+    })
+    .await;
+    if updating != Updating::default() {
+        tracing::info!(
+            ?installed,
+            ?updating,
+            "moving panes onto their CLI's update"
+        );
     }
+    updating
 }
 
-/// Stops the pane's process at rest and resumes its session in the same pane and terminal; `Ok(false)` when the pane
-/// was busy or closed instead. Fails like `pane.resume` once the process stopped, leaving the pane `lost`.
-async fn reload(shared: &Arc<Shared>, pane_id: PaneId) -> MethodResult<bool> {
-    if shared.is_stopping() {
-        return Err(refuse(ErrorCode::ShuttingDown, "plyd is shutting down"));
-    }
-    let handle = {
-        let mut reg = shared.registry();
-        let handle = reg.require(pane_id)?.handle.clone();
-        let Some(handle) = handle else {
-            return Err(refuse(ErrorCode::InvalidState, "the pane has no task"));
-        };
-        reg.begin_reload(pane_id)?;
-        handle
+/// Tells the live panes `wanted` picks to restart their CLI in place once at rest ([`PaneCmd::ReloadAtRest`]).
+pub async fn reload_at_rest(shared: &Shared, wanted: impl Fn(&PaneEntry) -> bool) -> Updating {
+    let handles: Vec<_> = {
+        let reg = shared.registry();
+        reg.live_panes()
+            .into_iter()
+            .filter_map(|id| reg.entry(id))
+            .filter(|entry| wanted(entry))
+            .filter_map(|entry| Some((entry.pane.id, entry.handle.clone()?)))
+            .collect()
     };
-    let (stopped, exited) = oneshot::channel();
-    if handle.send(PaneCmd::Reload(stopped)).await.is_err() {
-        tracing::debug!(pane_id, "the pane task had stopped before the reload");
+    let mut told = Updating::default();
+    for (pane_id, handle) in handles {
+        let (answer, due) = oneshot::channel();
+        if handle.send(PaneCmd::ReloadAtRest(answer)).await.is_err() {
+            tracing::debug!(pane_id, "the pane task had stopped before the reload");
+        }
+        match due.await {
+            Ok(true) => told.restarting += 1,
+            Ok(false) => told.waiting += 1,
+            Err(_) => tracing::debug!(pane_id, "no agent process to restart"),
+        }
     }
-    relaunch_stopped(shared, pane_id, &handle, exited, false).await
+    told
 }
 
 /// Relaunches a pane its task stopped for a reload, once `exited` is answered: through the CLI's resume, or with `fresh` as a new session of the CLI; `Ok(false)` when the task gave up the reload or the pane closed.
@@ -387,7 +364,7 @@ async fn relaunch_stopped(
     resumed.map(|()| true)
 }
 
-/// The second half of a sign-in's reload ([`PaneCmd::ReloadAtRest`]), which the pane task started at rest: once its process exited, the pane resumes its session (`resume`) or starts its CLI afresh, now on the CLI's new sign-in.
+/// The second half of a reload the pane task started ([`PaneCmd::ReloadAtRest`]): once its process exited, the pane resumes its session (`resume`) or starts its CLI afresh, now on the CLI's update or new sign-in.
 pub async fn resume_reloaded(
     shared: Arc<Shared>,
     pane_id: PaneId,
@@ -400,25 +377,18 @@ pub async fn resume_reloaded(
     };
     match relaunch_stopped(&shared, pane_id, &handle, exited, !resume).await {
         Ok(true) => {
-            tracing::info!(
-                pane_id,
-                resume,
-                "the pane restarted on its CLI's new sign-in"
-            );
+            tracing::info!(pane_id, resume, "the pane restarted");
         }
         Ok(false) => {
-            tracing::info!(
-                pane_id,
-                "the pane closed before it restarted on the new sign-in"
-            );
+            tracing::info!(pane_id, "the pane closed before it restarted");
         }
         Err(e) => {
-            tracing::warn!(pane_id, error = %e.msg, "cannot restart the pane on the new sign-in; it stays lost");
+            tracing::warn!(pane_id, error = %e.msg, "cannot restart the pane; it stays lost");
         }
     }
 }
 
-/// Launches the pane's next process from its `launch.json`: its CLI resuming the stored session, its CLI afresh with `fresh`, or a login shell for a pane without a session.
+/// Launches the pane's next process from its `launch.json`: its CLI resuming the stored session, or afresh without one or with `fresh`, or a login shell.
 async fn relaunch(
     shared: &Arc<Shared>,
     pane: &Pane,
@@ -442,19 +412,14 @@ async fn relaunch(
     };
     wait_palette(shared, Some(pane_id)).await?;
     let settings = shared.registry().settings();
-    let session = pane
-        .session_ref
-        .as_deref()
-        .filter(|_| stored.cli != Cli::Shell);
-    let agent = stored.cli != Cli::Shell && (fresh || session.is_some());
-    let (spec, version) = if agent {
+    let (spec, version) = if stored.cli != Cli::Shell {
         let (program, version) = resolve_program(shared, Some(pane_id), stored.cli).await?;
         let options = LaunchOptions {
             program: &program,
             cwd: Path::new(&stored.cwd),
             settings: &settings,
             worktree: stored.worktree.as_deref(),
-            resume: session.filter(|_| !fresh),
+            resume: pane.session_ref.as_deref().filter(|_| !fresh),
             prompt: None,
         };
         (
@@ -484,11 +449,6 @@ async fn relaunch(
         };
         (build_launch(shared, pane_id, Cli::Shell, &options)?, None)
     };
-    if spec.cli != pane.cli {
-        tracing::info!(pane_id, from = ?pane.cli, "no session id to resume; reopening the pane as a shell");
-        let title = default_title(spec.cli, &shared.login.get().shell);
-        shared.registry().set_cli(pane_id, spec.cli, &title);
-    }
     shared.set_status(pane_id, initial_status(spec.cli), None);
     if handle
         .send(PaneCmd::Launch(Box::new(spec.clone())))
@@ -548,7 +508,7 @@ pub fn restore(shared: &Arc<Shared>) {
     }
 }
 
-/// Relaunches the `lost` panes at plyd's start: those with no session as fresh shells (R50, spec 11.3), and with `resume_sessions_on_start` the rest through their CLI's resume; run after binding, since a first start may wait for `theme.set`.
+/// Relaunches the `lost` panes at plyd's start: those with no session afresh (R50, spec 11.3), and with `resume_sessions_on_start` the rest through their CLI's resume; run after binding, since a first start may wait for `theme.set`.
 pub async fn reopen_lost(shared: Arc<Shared>) {
     let (panes, resume_sessions): (Vec<(PaneId, bool)>, bool) = {
         let reg = shared.registry();
@@ -572,7 +532,7 @@ pub async fn reopen_lost(shared: Arc<Shared>) {
     for (pane_id, sessionless) in panes {
         match resume(&shared, pane_id).await {
             Ok(pane) if sessionless => {
-                tracing::info!(pane_id, cli = ?pane.cli, "reopened a pane without a session as a fresh shell");
+                tracing::info!(pane_id, cli = ?pane.cli, "started a pane without a session afresh");
             }
             Ok(pane) => {
                 tracing::info!(pane_id, cli = ?pane.cli, session = ?pane.session_ref, "resumed the pane's session at plyd's start");

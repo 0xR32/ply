@@ -68,9 +68,8 @@ Times are Unix seconds, UTC.
 
 1. The client sends `hello` as its first line: `v` is the protocol version it
    speaks, `client` its name (`"ply-app"` for the app) and `app_version` its
-   build version. A `ply-app` connection also moves the agent panes at rest
-   onto their CLI's update (`docs/agents.md`, **A CLI updated under its
-   panes**).
+   build version. A `ply-app` connection also moves the agent panes onto their
+   CLI's update, as `pane.update` does.
 2. If `v` equals plyd's `PROTOCOL_VERSION` (1, `crates/proto/src/version.rs`),
    plyd answers `welcome` with its own `v` and `daemon_version`, its build id
    `<package version>+<commit>`: the first 12 hex digits of the checkout's
@@ -89,8 +88,8 @@ message bumps it, with exceptions whose mismatch is already loud:
 `pane.answer`'s R55 field, which `deny_unknown_fields` turns into `bad_request`
 (see there); the `usage.get` method (Ruling R59); the Claude account
 switch (the `account.list` and `account.switch` methods and the
-`account.changed` event); and Codex's sign-in (the `codex.account` and
-`codex.sign_in` methods and the `codex.changed` event). A plyd from before answers
+`account.changed` event); Codex's sign-in (the `codex.account` and
+`codex.sign_in` methods and the `codex.changed` event); and `pane.update`. A plyd from before answers
 the new methods `unknown_method`, and an app from before ignores events it does
 not know. The client checks `welcome.v` the same way.
 
@@ -147,6 +146,7 @@ the results are made of are under **Records**.
 | `pane.close` | `{pane_id, kill}` | `{}` |
 | `pane.answer` | `{pane_id, answer}` | `{}` |
 | `pane.resume` | `{pane_id}` | `Pane` |
+| `pane.update` | `{}` | `Updating` |
 | `session.list` | `{workspace_id, include_closed}` | `Session[]` |
 | `theme.set` | `{palette}` | `{}` |
 | `layout.get` | `{workspace_id}` | `Layout` |
@@ -259,12 +259,10 @@ its `run/panes/<id>/launch.json`. The pane leaves `lost` at once (`pane.status`
 `starting`), and goes back to `lost` when the relaunch fails. An agent pane's launch
 spec is rebuilt through its adapter with the pane's `session_ref` as the session
 to resume (`claude --resume <id>`, `codex resume <thread>`), in the stored
-working directory and with the stored worktree option; a pane without a
-session id (a shell, or an agent whose CLI never reported one) reopens as a
-fresh login shell in its last directory and is a `shell` pane from then on,
-announced again with `pane.added` (the whole record, `cli: shell`);
-plyd does that by itself at its start (Ruling R50), so such a pane is `lost`
-only when that reopening failed. With `resume_sessions_on_start` on (the
+working directory and with the stored worktree option. Without a session id, or
+when the CLI saved nothing of the session, the CLI starts afresh there, and a
+shell reopens in its last directory; plyd starts the panes without a session id
+by itself (Ruling R50), so such a pane is `lost` only when that failed. With `resume_sessions_on_start` on (the
 default) plyd resumes the agent panes with a session at its start as well, so
 this method is for the panes whose resume failed and for a plyd with the
 setting off.
@@ -272,6 +270,16 @@ Waits for a palette like `pane.create`. `spawn_failed` when `launch.json` is
 missing or unreadable, the directory is gone or the spawn fails;
 `cli_not_found`, `cli_too_old` and `bad_request` as for `pane.create`. Returns
 the pane, which is `starting` (agents) or `idle` (shells) again.
+
+### `pane.update`
+
+Restarts every live agent pane whose process runs another version than its CLI's
+install names now, in place, each once it is at rest (`docs/agents.md`, **A CLI
+updated under its panes**). Answers `{restarting, waiting}` at once: how many
+panes were at rest and restart now, and how many restart by themselves later,
+because they are busy, have work in the background or hold unsent typing. Both
+are 0 when every pane is current. Asking again changes nothing for a pane that
+already waits. The restarts show as `pane.status`; ⌘R in the app sends it.
 
 ### `session.list`
 
@@ -417,7 +425,7 @@ is connected is dropped; a client learns the current state from `pane.list`,
 
 | Event | Payload | When |
 |---|---|---|
-| `pane.added` | a `Pane` | A pane was created, by any client (`pane.create`), or a known pane's record changed as a whole: a lost pane reopened as a fresh shell (R50) is announced again with `cli: shell`, and a client replaces its record. Panes restored at plyd's start are not announced. |
+| `pane.added` | a `Pane` | A pane was created, by any client (`pane.create`). Panes restored at plyd's start are not announced. |
 | `pane.removed` | `{pane_id}` | A pane was closed (`pane.close`, or a `kill:true` close whose process has now exited). |
 | `pane.status` | `{pane_id, status, detail?, exit_code?, at}` | The pane's status or its detail changed. `exit_code` is present exactly when `status` is `exited`; `at` is when plyd observed the change. An unchanged status and detail send nothing. |
 | `pane.progress` | `{pane_id, progress?}` | The agent's plan changed; no `progress` hides the bar. At most 4 a second per pane; the last value of a burst is never dropped. |
@@ -519,6 +527,8 @@ ChatGPT sign-in, `email` and `plan` (`chatgpt_plan_type` as Codex records it,
 e.g. `plus`, `pro`, `team`) come from the payload of its ID token. No token or
 key is part of it.
 
+**`Updating`** — `{restarting, waiting}`, two counts of panes: see `pane.update`.
+
 **`CodexAccounts`** — `{current?, signing_in?}`: see `codex.account`.
 
 **`TerminalTheme`** (the `palette` of `theme.set`) — camelCase keys, colours as
@@ -549,7 +559,7 @@ protocol change.
 | `invalid_state` | The pane's state does not allow the request: `pane.answer` without a dialog, `pane.resume` on a pane that is not `lost`, a spawn with no palette after 5 s. | `pane.answer`, `pane.resume`, `pane.create` |
 | `spawn_failed` | The process could not start: pty, exec, the pane files or a missing launch spec. | `pane.create`, `pane.resume` |
 | `shutting_down` | plyd is stopping and takes no new work. | `pane.create`, `pane.resume` |
-| `tab_full` | The tab named by `tab_id` already holds 4 panes (`MAX_PANES_PER_TAB`, Ruling R56); open a new tab instead. `pane.resume` and R50's shell reopen reuse their pane, so they never meet it. | `pane.create` |
+| `tab_full` | The tab named by `tab_id` already holds 4 panes (`MAX_PANES_PER_TAB`, Ruling R56); open a new tab instead. `pane.resume`, `pane.update` and R50's reopening reuse their pane, so they never meet it. | `pane.create` |
 | `internal` | Anything else, such as a failed SQLite or `config.toml` write (`theme.set` and `settings.set` have applied their values by then); the details are in plyd's log. | any method |
 
 The app's client reports a connection that fails or drops as an error message
@@ -598,7 +608,7 @@ of its own, never a code; it sets no request timeout.
   the workspace whose path is the home directory, else the most recently
   opened one; then `layout.get` and `pane.list`. A reconnect runs the same
   load, so nothing depends on events missed while away.
-- **Events.** A connection of its own (`client` `ply-app`, so plyd moves idle
+- **Events.** A connection of its own (`client` `ply-app`, so plyd moves the
   agent panes onto their CLI's update when it connects) reads events on a
   thread. It subscribes before the first load, so no event between the load
   and the stream is lost. `pane.added` and `pane.removed` load again;

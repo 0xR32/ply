@@ -580,7 +580,22 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: accounts
+    // MARK: updates and accounts
+
+    /// ⌘R: every pane behind its CLI's installed version restarts on it in place, once at rest.
+    func updatePanes() {
+        let control = control
+        background({ try control.request(.paneUpdate, as: Updating.self) }) { [weak self] r in
+            switch r {
+            case .success(let u): self?.show(notice: u.summary)
+            case .failure(ControlError.refused(let e)) where e.code == .unknownMethod:
+                self?.show(notice: "⌘R works once plyd has restarted on this version of ply")
+            case .failure(let e):
+                Log.warn("updating the panes failed: \(e)")
+                self?.show(notice: "Updating the panes failed: \(e)")
+            }
+        }
+    }
 
     /// `account.switch` with an account, or a fresh `claude auth login` without one; `codex.sign_in` for Codex.
     func runAccount(_ call: Call, cli: String) {

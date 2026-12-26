@@ -89,6 +89,35 @@ fn session_start_reports_ready_model_and_session_id() {
 }
 
 #[test]
+fn a_stop_tells_whether_background_work_will_wake_the_session() {
+    let mut s = session();
+    let mut stop = |tasks: Value, crons: Value| {
+        let mut payload = fixture("Stop.json");
+        payload["background_tasks"] = tasks;
+        payload["session_crons"] = crons;
+        s.handle(AgentEvent::Hook(&envelope("Stop", payload)))
+            .unwrap()
+    };
+    let turn_complete = AdapterSignal::Status(StatusSignal::TurnComplete);
+    let work = json!([{"id": "1"}]);
+    let first = stop(json!([]), json!([]));
+    assert_eq!(first.last(), Some(&turn_complete), "{first:?}");
+    assert!(
+        !first.contains(&AdapterSignal::Background(false)),
+        "{first:?}"
+    );
+    assert_eq!(
+        stop(work.clone(), json!([])),
+        [AdapterSignal::Background(true), turn_complete.clone()]
+    );
+    assert_eq!(stop(json!([]), work).len(), 1, "still");
+    assert_eq!(
+        stop(json!([]), json!([])),
+        [AdapterSignal::Background(false), turn_complete]
+    );
+}
+
+#[test]
 fn each_registered_event_maps_to_its_spec_6_3_signal() {
     let mut s = session();
     let cases: [(&str, &str, &str); 7] = [
