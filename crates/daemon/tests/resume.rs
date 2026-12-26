@@ -10,8 +10,8 @@ mod common;
 use std::time::Duration;
 
 use common::fake::{
-    Fake, WAIT_FOR_START, claude_session, codex_thread, hook_program, install, launches,
-    wait_status,
+    Fake, IN_BACKGROUND, NOTHING_SAVED, WAIT_FOR_START, claude_payload, claude_session,
+    codex_thread, hook_program, install, launches, refuse_resume, wait_status,
 };
 use common::{Control, Data, Sandbox, eventually};
 use ply_proto::control::{ErrorCode, Event};
@@ -250,7 +250,7 @@ fn a_restart_brings_an_empty_agent_pane_back_as_its_own_cli() {
 
     plyd.child.kill().unwrap();
     plyd.child.wait().unwrap();
-    std::fs::write(sb.home.join("fake-claude-unsaved"), "").unwrap();
+    refuse_resume(&sb, NOTHING_SAVED);
     let _plyd = sb.start();
     let mut c = Control::connect(&sb.control_socket()).unwrap();
     // Claude Code refuses the resume first; Codex never named a thread to resume.
@@ -272,6 +272,105 @@ fn a_restart_brings_an_empty_agent_pane_back_as_its_own_cli() {
     assert!(
         !d.shows("No conversation found"),
         "the refused resume leaves nothing on screen: {:?}",
+        d.screen()
+    );
+}
+
+#[test]
+fn a_restart_opens_a_session_that_runs_in_the_background_in_its_pane() {
+    let sb = Sandbox::new("bgback");
+    install(&sb);
+    hook_program();
+    let mut plyd = sb.start();
+    let (mut c, ws) = sb.control();
+    let claude = create(&mut c, ws, json!({"cli": "claude", "cwd": sb.home}));
+    let session = json!(claude_session(claude));
+    wait_listed(&mut c, ws, claude, "session_ref", &session);
+    drop(c);
+
+    plyd.child.kill().unwrap();
+    plyd.child.wait().unwrap();
+    refuse_resume(&sb, IN_BACKGROUND);
+    let _plyd = sb.start();
+    let mut c = Control::connect(&sb.control_socket()).unwrap();
+    assert!(
+        eventually(WAIT, || launches(&sb, "claude").len() == 3),
+        "{:?}",
+        launches(&sb, "claude")
+    );
+    let run = &launches(&sb, "claude")[2];
+    assert!(run.ends_with("argv=attach 396bbeeb"), "{run}");
+    wait_listed(&mut c, ws, claude, "status", &json!("idle"));
+    assert_eq!(listed(&mut c, ws, claude)["session_ref"], session);
+
+    let prompt = claude_payload(
+        claude,
+        &sb.home,
+        "UserPromptSubmit",
+        json!({"prompt": "hello"}),
+    );
+    Fake::ready(&sb, claude).hook("UserPromptSubmit", &prompt);
+    wait_listed(&mut c, ws, claude, "status", &json!("running"));
+}
+
+#[test]
+fn a_background_copy_that_never_took_a_prompt_is_opened_and_not_replaced_by_an_empty_session() {
+    let sb = Sandbox::new("bgcopy");
+    install(&sb);
+    hook_program();
+    let mut plyd = sb.start();
+    let (mut c, ws) = sb.control();
+    let claude = create(&mut c, ws, json!({"cli": "claude", "cwd": sb.home}));
+    let session = json!(claude_session(claude));
+    wait_listed(&mut c, ws, claude, "session_ref", &session);
+    drop(c);
+
+    plyd.child.kill().unwrap();
+    plyd.child.wait().unwrap();
+    refuse_resume(&sb, NOTHING_SAVED);
+    let agents = json!([
+        {"kind": "interactive", "sessionId": session, "pid": 1},
+        {"kind": "background", "sessionId": "00000000-0000-4000-8000-0000000000ff", "id": "0b0b0b0b"},
+        {"kind": "background", "sessionId": session, "id": "396bbeeb", "state": "failed"},
+    ]);
+    std::fs::write(sb.home.join("fake-claude-agents.json"), agents.to_string()).unwrap();
+    let _plyd = sb.start();
+    assert!(
+        eventually(WAIT, || launches(&sb, "claude").len() == 3),
+        "{:?}",
+        launches(&sb, "claude")
+    );
+    let run = &launches(&sb, "claude")[2];
+    assert!(run.ends_with("argv=attach 396bbeeb"), "{run}");
+}
+
+#[test]
+fn a_resume_refused_for_any_other_reason_leaves_its_message_in_the_pane() {
+    let sb = Sandbox::new("refused");
+    install(&sb);
+    hook_program();
+    let mut plyd = sb.start();
+    let (mut c, ws) = sb.control();
+    let claude = create(&mut c, ws, json!({"cli": "claude", "cwd": sb.home}));
+    let session = json!(claude_session(claude));
+    wait_listed(&mut c, ws, claude, "session_ref", &session);
+    drop(c);
+
+    plyd.child.kill().unwrap();
+    plyd.child.wait().unwrap();
+    refuse_resume(&sb, "The conversation cannot be read");
+    let _plyd = sb.start();
+    let mut c = Control::connect(&sb.control_socket()).unwrap();
+    wait_listed(&mut c, ws, claude, "status", &json!("exited"));
+    let p = listed(&mut c, ws, claude);
+    assert_eq!(p["exit_code"], 1, "{p}");
+    assert_eq!(p["session_ref"], session, "{p}");
+    assert_eq!(launches(&sb, "claude").len(), 2, "no empty Claude Code");
+    let (mut d, first) = Data::attach(&sb.data_socket(), claude, 80, 24).unwrap();
+    d.apply(&first, true).unwrap();
+    assert!(
+        d.shows("The conversation cannot be read"),
+        "{:?}",
         d.screen()
     );
 }

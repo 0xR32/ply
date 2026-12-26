@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use ply_agents::{
-    Adapter, AdapterSignal, AgentEvent, AgentSession, LaunchSpec, StatusSignal, adapter,
+    Adapter, AdapterSignal, AgentEvent, AgentSession, LaunchSpec, Refusal, StatusSignal, adapter,
 };
 use ply_proto::hook::HookEnvelope;
 use ply_proto::pane::{AgentCli, PaneId, PaneStatus};
@@ -47,6 +47,7 @@ pub struct Agent {
     tailer: Option<Tailer>,
     tail: Option<mpsc::Receiver<TailMsg>>,
     conversation: Option<String>,
+    resuming: bool,
     reload_wanted: bool,
 }
 
@@ -85,6 +86,7 @@ impl Agent {
             tailer,
             tail,
             conversation: spec.resume.clone(),
+            resuming: spec.resume.is_some() && !spec.attaches(),
             reload_wanted: false,
         }
     }
@@ -131,7 +133,7 @@ impl Agent {
         )
     }
 
-    /// Whether the pane's session is one the CLI can resume: this process took a prompt in it or was launched to resume it.
+    /// Whether the pane's session is one the CLI can resume: this process took a prompt in it, was launched to resume it, or it continues an earlier one ([`AdapterSignal::Continues`]).
     pub fn resumable(&self, shared: &Shared) -> bool {
         let session = shared
             .registry()
@@ -140,9 +142,14 @@ impl Agent {
         session.is_some() && session == self.conversation
     }
 
-    /// Whether the CLI refused the session this process was launched to resume: it ended before it was ready. Codex, `idle` from its first output on, only has sessions its rollout proves saved.
+    /// Whether the CLI refused the session this process was launched to resume: it ended before it was ready.
     pub fn resume_refused(&self) -> bool {
-        self.conversation.is_some() && self.machine.status() == PaneStatus::Starting
+        self.resuming && self.machine.status() == PaneStatus::Starting
+    }
+
+    /// Why the CLI refused, from what it printed; see [`Adapter::refusal`].
+    pub fn refusal(&self, output: &str) -> Option<Refusal> {
+        self.adapter.refusal(output)
     }
 
     /// Asks for the process to be stopped and relaunched once at rest, whatever its session.
@@ -276,6 +283,7 @@ impl Agent {
                     }
                 }
                 AdapterSignal::Background(background) => self.rest.on_background(background),
+                AdapterSignal::Continues => self.converse(shared),
                 AdapterSignal::Meta(meta) => {
                     let moved = shared.registry().set_meta(self.pane_id, &meta);
                     if let (true, Some(cwd)) = (moved, meta.cwd) {
@@ -296,13 +304,18 @@ impl Agent {
         }
     }
 
+    /// The pane's session has a conversation to resume from now on.
+    fn converse(&mut self, shared: &Shared) {
+        self.conversation = shared
+            .registry()
+            .entry(self.pane_id)
+            .and_then(|e| e.pane.session_ref.clone());
+    }
+
     fn step(&mut self, shared: &Arc<Shared>, signal: &StatusSignal, now: Instant) {
         let acknowledges = self.adapter.acknowledges_prompt(signal);
         if acknowledges {
-            self.conversation = shared
-                .registry()
-                .entry(self.pane_id)
-                .and_then(|e| e.pane.session_ref.clone());
+            self.converse(shared);
         }
         let before = self.machine.status();
         match self.machine.apply(signal) {

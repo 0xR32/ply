@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use ply_agents::claude::settings::{HOOK_EVENTS, SETTINGS_FILE, claude_settings_json};
 use ply_agents::codex::{notify_override, toml_string};
-use ply_agents::{CliVersion, Error, LAUNCH_FILE, LaunchRequest, LaunchSpec, adapter};
+use ply_agents::{CliVersion, Error, LAUNCH_FILE, LaunchRequest, LaunchSpec, Refusal, adapter};
 use ply_proto::pane::{AgentCli, Cli, Settings};
 use serde_json::Value;
 
@@ -33,6 +33,7 @@ fn request<'a>(cli: AgentCli, settings: &'a Settings) -> LaunchRequest<'a> {
         settings,
         worktree: None,
         resume: None,
+        attach: None,
         prompt: None,
         status_line: None,
     }
@@ -105,6 +106,63 @@ fn claude_worktree_resume_and_prompt_are_passed_through() {
         spec.resume.as_deref(),
         Some("00000000-0000-4000-8000-000000000000")
     );
+}
+
+#[test]
+fn a_claude_session_in_the_background_is_attached_with_nothing_else_on_its_command_line() {
+    let settings = Settings::default();
+    let mut req = request(AgentCli::Claude, &settings);
+    req.worktree = Some("feat-x");
+    req.resume = Some("00000000-0000-4000-8000-000000000000");
+    req.attach = Some("396bbeeb");
+    let launch = adapter(AgentCli::Claude).launch(&req).unwrap();
+    assert_eq!(launch.spec.argv[1..], ["attach", "396bbeeb"]);
+    assert!(launch.spec.attaches());
+    assert_eq!(launch.spec.worktree.as_deref(), Some("feat-x"));
+    assert_eq!(launch.spec.resume.as_deref(), req.resume);
+    assert_eq!(
+        launch.files[0].path,
+        Path::new(&settings_path()),
+        "the background session keeps using the pane's settings file"
+    );
+    req.attach = None;
+    assert!(
+        !adapter(AgentCli::Claude)
+            .launch(&req)
+            .unwrap()
+            .spec
+            .attaches()
+    );
+}
+
+#[test]
+fn a_refused_claude_resume_says_whether_nothing_was_saved_or_where_the_session_runs() {
+    let background = "That session is running in the background (396bbeeb). Run `claude attach 396bbeeb` to open it, or `claude stop 396bbeeb` first to resume it here.";
+    let id = "00000000-0000-4000-8000-000000000001";
+    let unsaved = format!("No conversation found with session ID: {id}");
+    let wrapped = |text: &str| -> String {
+        let chars: Vec<char> = text.chars().collect();
+        chars
+            .chunks(13)
+            .map(|line| line.iter().collect::<String>().trim_end().to_owned() + "\n")
+            .collect()
+    };
+    let claude = adapter(AgentCli::Claude);
+    let running = Some(Refusal::InBackground("396bbeeb".to_owned()));
+    for (output, want) in [
+        (background.to_owned(), running.clone()),
+        (wrapped(background), running),
+        (unsaved.clone(), Some(Refusal::NothingSaved)),
+        (wrapped(&unsaved), Some(Refusal::NothingSaved)),
+        (
+            "That session is running in the background. Run `claude agents` to find it and open it"
+                .to_owned(),
+            None,
+        ),
+        (String::new(), None),
+    ] {
+        assert_eq!(claude.refusal(&output), want, "{output}");
+    }
 }
 
 #[test]

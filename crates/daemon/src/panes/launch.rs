@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ply_agents::{CliVersion, LAUNCH_FILE, LaunchRequest, LaunchSpec, adapter};
+use ply_agents::claude::background::{background_id, list_argv};
+use ply_agents::{CliVersion, LAUNCH_FILE, LaunchRequest, LaunchSpec, Refusal, adapter};
 use ply_proto::control::{ErrorCode, PaneCreateParams};
 use ply_proto::pane::{AgentCli, Cli, Pane, PaneId, PaneStatus, Settings, Updating};
 use ply_term::{Engine, Palette};
@@ -29,6 +30,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::branch;
+use crate::claude;
 use crate::daemon::{Shared, unix_now};
 use crate::panes::pane::{PaneCmd, PaneSeed, Started, fallback_palette, spawn_task};
 use crate::panes::registry::{MethodResult, NewPane, PaneEntry, internal_for, refuse};
@@ -88,6 +90,7 @@ pub async fn create(shared: &Arc<Shared>, p: PaneCreateParams) -> MethodResult<P
         settings: &settings,
         worktree: p.worktree.as_ref().map(|w| w.name.as_str()),
         resume: None,
+        attach: None,
         prompt: p.prompt.as_deref(),
     };
     open(shared, &new, &palette, version, |pane_id| {
@@ -257,7 +260,7 @@ pub async fn resume(shared: &Arc<Shared>, pane_id: PaneId) -> MethodResult<Pane>
         .registry()
         .begin_resume(pane_id, PaneStatus::Starting, unix_now())?;
     tracing::info!(pane_id, session = ?pane.session_ref, "resuming the pane");
-    let resumed = relaunch(shared, &pane, &handle, false).await;
+    let resumed = relaunch(shared, &pane, &handle, &Start::Resume).await;
     end_relaunch(shared, pane_id, &handle, resumed.is_ok()).await;
     resumed?;
     let reg = shared.registry();
@@ -346,38 +349,49 @@ pub async fn reload_at_rest(shared: &Shared, wanted: impl Fn(&PaneEntry) -> bool
     told
 }
 
-/// Relaunches a pane its task stopped for a reload, once `exited` is answered: through the CLI's resume, or with `fresh` as a new session of the CLI; `Ok(false)` when the task gave up the reload or the pane closed.
+/// How a relaunch starts a pane's agent CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Start {
+    /// Resuming the pane's session, or afresh when it has none.
+    Resume,
+    /// As a new session.
+    Fresh,
+    /// On the background session with this id, which the pane's session runs as.
+    Attach(String),
+}
+
+/// Relaunches a pane whose task stopped its process, or saw it refuse a resume, once `exited` is answered; `Ok(false)` when the task gave up the reload or the pane closed.
 async fn relaunch_stopped(
     shared: &Arc<Shared>,
     pane_id: PaneId,
     handle: &mpsc::Sender<PaneCmd>,
     exited: oneshot::Receiver<()>,
-    fresh: bool,
+    from: &Start,
 ) -> MethodResult<bool> {
     if exited.await.is_err() {
         shared.registry().end_resume(pane_id, true, unix_now());
         return Ok(false);
     }
     let pane = shared.registry().require(pane_id)?.pane.clone();
-    let resumed = relaunch(shared, &pane, handle, fresh).await;
+    let resumed = relaunch(shared, &pane, handle, from).await;
     end_relaunch(shared, pane_id, handle, resumed.is_ok()).await;
     resumed.map(|()| true)
 }
 
-/// The second half of a reload the pane task started ([`PaneCmd::ReloadAtRest`]): once its process exited, the pane resumes its session (`resume`) or starts its CLI afresh, now on the CLI's update or new sign-in.
+/// The second half of a reload the pane task started ([`PaneCmd::ReloadAtRest`]): once its process exited, the pane starts its CLI as `from` says, now on the CLI's update or new sign-in; also how it goes on after a refused resume.
 pub async fn resume_reloaded(
     shared: Arc<Shared>,
     pane_id: PaneId,
     exited: oneshot::Receiver<()>,
-    resume: bool,
+    from: Start,
 ) {
     let Some(handle) = shared.registry().handle_of(pane_id) else {
         tracing::debug!(pane_id, "the pane closed before it could restart");
         return;
     };
-    match relaunch_stopped(&shared, pane_id, &handle, exited, !resume).await {
+    match relaunch_stopped(&shared, pane_id, &handle, exited, &from).await {
         Ok(true) => {
-            tracing::info!(pane_id, resume, "the pane restarted");
+            tracing::info!(pane_id, ?from, "the pane restarted");
         }
         Ok(false) => {
             tracing::info!(pane_id, "the pane closed before it restarted");
@@ -388,12 +402,49 @@ pub async fn resume_reloaded(
     }
 }
 
-/// Launches the pane's next process from its `launch.json`: its CLI resuming the stored session, or afresh without one or with `fresh`, or a login shell.
+/// How a pane goes on after its CLI refused to resume its session: on the background session that is, or as a new session when nothing was saved.
+pub async fn resume_refused(
+    shared: Arc<Shared>,
+    pane_id: PaneId,
+    exited: oneshot::Receiver<()>,
+    refusal: Refusal,
+) {
+    let from = match refusal {
+        Refusal::InBackground(id) => Start::Attach(id),
+        // A background copy that took no prompt yet is not saved as a session, though Claude Code's list still opens it.
+        Refusal::NothingSaved => background_session(&shared, pane_id)
+            .await
+            .map_or(Start::Fresh, Start::Attach),
+    };
+    resume_reloaded(shared, pane_id, exited, from).await;
+}
+
+/// The background session Claude Code's own list has for the pane's session; `None` without one or when the list cannot be read.
+async fn background_session(shared: &Shared, pane_id: PaneId) -> Option<String> {
+    let session = shared.registry().entry(pane_id)?.pane.session_ref.clone()?;
+    let (program, _) = resolve_program(shared, Some(pane_id), Cli::Claude)
+        .await
+        .ok()?;
+    let found = async {
+        let argv = list_argv(&program).map_err(|e| e.to_string())?;
+        let list = claude::answer(shared, &argv).await?;
+        background_id(&list, &session).map_err(|e| e.to_string())
+    };
+    match found.await {
+        Ok(id) => id,
+        Err(e) => {
+            tracing::warn!(pane_id, error = %e, "cannot tell whether the session is in the background");
+            None
+        }
+    }
+}
+
+/// Launches the pane's next process from its `launch.json`: its CLI as `from` says, or a login shell.
 async fn relaunch(
     shared: &Arc<Shared>,
     pane: &Pane,
     handle: &tokio::sync::mpsc::Sender<PaneCmd>,
-    fresh: bool,
+    from: &Start,
 ) -> MethodResult<()> {
     let pane_id = pane.id;
     let dir = shared.paths.pane_dir(pane_id);
@@ -419,7 +470,14 @@ async fn relaunch(
             cwd: Path::new(&stored.cwd),
             settings: &settings,
             worktree: stored.worktree.as_deref(),
-            resume: pane.session_ref.as_deref().filter(|_| !fresh),
+            resume: pane
+                .session_ref
+                .as_deref()
+                .filter(|_| *from != Start::Fresh),
+            attach: match from {
+                Start::Attach(id) => Some(id),
+                Start::Resume | Start::Fresh => None,
+            },
             prompt: None,
         };
         (
@@ -445,6 +503,7 @@ async fn relaunch(
             settings: &settings,
             worktree: None,
             resume: None,
+            attach: None,
             prompt: None,
         };
         (build_launch(shared, pane_id, Cli::Shell, &options)?, None)
@@ -561,6 +620,7 @@ struct LaunchOptions<'a> {
     settings: &'a Settings,
     worktree: Option<&'a str>,
     resume: Option<&'a str>,
+    attach: Option<&'a str>,
     prompt: Option<&'a str>,
 }
 
@@ -709,6 +769,7 @@ fn build_launch(
                 settings: o.settings,
                 worktree: o.worktree,
                 resume: o.resume,
+                attach: o.attach,
                 prompt: o.prompt,
                 status_line: status_line.as_ref(),
             };

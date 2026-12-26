@@ -259,7 +259,9 @@ its `run/panes/<id>/launch.json`. The pane leaves `lost` at once (`pane.status`
 `starting`), and goes back to `lost` when the relaunch fails. An agent pane's launch
 spec is rebuilt through its adapter with the pane's `session_ref` as the session
 to resume (`claude --resume <id>`, `codex resume <thread>`), in the stored
-working directory and with the stored worktree option. Without a session id, or
+working directory and with the stored worktree option. A session that Claude Code
+runs in the background is opened with `claude attach` instead (`docs/agents.md`,
+**A Claude Code session in the background**). Without a session id, or
 when the CLI saved nothing of the session, the CLI starts afresh there, and a
 shell reopens in its last directory; plyd starts the panes without a session id
 by itself (Ruling R50), so such a pane is `lost` only when that failed. With `resume_sessions_on_start` on (the

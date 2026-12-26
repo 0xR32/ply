@@ -1,6 +1,7 @@
 //! Claude Code adapter (spec 6.1, ADR-0003): launch with a hooks-only `--settings` file, and hook payloads to signals.
 
 pub mod account;
+pub mod background;
 pub mod progress;
 pub mod settings;
 pub mod usage;
@@ -13,9 +14,9 @@ use ply_proto::pane::{AgentCli, Cli, Progress};
 use serde_json::Value;
 
 use crate::adapter::{
-    Adapter, AdapterSignal, AgentEvent, AgentSession, Launch, LaunchRequest, LaunchSpec, PaneFile,
-    SessionStats, StatusSignal, ToolCall, base_env, check_value, cli_name, push_prompt, str_field,
-    utf8,
+    ATTACH, Adapter, AdapterSignal, AgentEvent, AgentSession, Launch, LaunchRequest, LaunchSpec,
+    PaneFile, Refusal, SessionStats, StatusSignal, ToolCall, base_env, check_value, cli_name,
+    push_prompt, str_field, utf8,
 };
 use crate::error::{Error, Result, invalid};
 use crate::install;
@@ -51,20 +52,22 @@ impl Adapter for ClaudeAdapter {
 
     fn launch(&self, request: &LaunchRequest<'_>) -> Result<Launch> {
         let settings_path = request.pane_dir.join(SETTINGS_FILE);
-        let mut argv = vec![
-            utf8(request.program)?,
-            "--settings".to_owned(),
-            utf8(&settings_path)?,
-        ];
-        if let Some(name) = request.worktree {
-            check_value("worktree name", name)?;
-            argv.extend(["--worktree".to_owned(), name.to_owned()]);
+        let mut argv = vec![utf8(request.program)?];
+        if let Some(id) = request.attach {
+            check_value("background session id", id)?;
+            argv.extend([ATTACH.to_owned(), id.to_owned()]);
+        } else {
+            argv.extend(["--settings".to_owned(), utf8(&settings_path)?]);
+            if let Some(name) = request.worktree {
+                check_value("worktree name", name)?;
+                argv.extend(["--worktree".to_owned(), name.to_owned()]);
+            }
+            if let Some(id) = request.resume {
+                check_value("session id", id)?;
+                argv.extend(["--resume".to_owned(), id.to_owned()]);
+            }
+            push_prompt(&mut argv, request.prompt)?;
         }
-        if let Some(id) = request.resume {
-            check_value("session id", id)?;
-            argv.extend(["--resume".to_owned(), id.to_owned()]);
-        }
-        push_prompt(&mut argv, request.prompt)?;
         let mut env = base_env(request)?;
         env.insert(ENV_FORCE_SYNC_OUTPUT.to_owned(), "1".to_owned());
         let contents = claude_settings_json(
@@ -128,6 +131,16 @@ impl Adapter for ClaudeAdapter {
         Some(QUIET_TIMEOUT)
     }
 
+    fn refusal(&self, output: &str) -> Option<Refusal> {
+        let text: String = output.split_whitespace().collect();
+        if text.contains("Noconversationfound") {
+            return Some(Refusal::NothingSaved);
+        }
+        let (_, rest) = text.split_once("`claudeattach")?;
+        let (id, _) = rest.split_once('`')?;
+        Some(Refusal::InBackground(id.to_owned()))
+    }
+
     fn acknowledges_prompt(&self, signal: &StatusSignal) -> bool {
         matches!(signal, StatusSignal::PromptSubmitted)
     }
@@ -142,6 +155,7 @@ pub struct ClaudeSession {
     todos: TodoState,
     progress: Option<Progress>,
     background: bool,
+    attached: bool,
     stats: SessionStats,
 }
 
@@ -155,6 +169,7 @@ impl ClaudeSession {
         }
         Self {
             meta,
+            attached: spec.attaches(),
             ..Self::default()
         }
     }
@@ -175,14 +190,24 @@ impl ClaudeSession {
             .as_deref()
             .or_else(|| str_field(payload, "hook_event_name"))
             .ok_or_else(|| invalid("Claude hook payload", "no event name"))?;
+        let source = str_field(payload, "source").filter(|_| event == "SessionStart");
+        // Claude Code's agent list, which moving a session to the background opens, keeps an empty session ready in the pane.
+        if source == Some("startup") && self.meta.session_ref.is_some() {
+            return Ok(Vec::new());
+        }
         let mut signals = Vec::new();
         if self.update_meta(event, payload) {
             signals.push(AdapterSignal::Meta(self.meta.clone()));
         }
         match event {
             // A compaction continues the session mid-turn, so it is no new session to be idle in.
-            "SessionStart" if str_field(payload, "source") == Some("compact") => {}
-            "SessionStart" => signals.push(status(StatusSignal::Ready)),
+            "SessionStart" if source == Some("compact") => {}
+            "SessionStart" => {
+                if matches!(source, Some("resume" | "fork")) {
+                    signals.push(AdapterSignal::Continues);
+                }
+                signals.push(status(StatusSignal::Ready));
+            }
             "UserPromptSubmit" => signals.push(status(StatusSignal::PromptSubmitted)),
             "PreToolUse" => signals.push(status(StatusSignal::ToolUse(tool_call(payload)?))),
             "PostToolUse" => {
@@ -270,6 +295,8 @@ impl AgentSession for ClaudeSession {
         match event {
             AgentEvent::Hook(envelope) => self.on_hook(envelope),
             AgentEvent::KeyTyped { .. } => Ok(vec![status(StatusSignal::KeyTyped)]),
+            // Attaching fires no SessionStart, and the background session's own hooks report what it does from then on.
+            AgentEvent::FirstOutput if self.attached => Ok(vec![status(StatusSignal::Ready)]),
             AgentEvent::Osc9(_)
             | AgentEvent::RolloutLine(_)
             | AgentEvent::RolloutHistory(_)

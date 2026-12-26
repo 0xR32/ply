@@ -11,8 +11,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::fake::{
-    Fake, claude_payload, claude_session, codex_thread, hook_program, install, launches, no_status,
-    wait_status,
+    Fake, IN_BACKGROUND, claude_payload, claude_session, codex_thread, hook_program, install,
+    launches, no_status, refuse_resume, wait_status,
 };
 use common::{Control, Data, Sandbox, eventually};
 use ply_proto::pane::PaneStatus;
@@ -446,4 +446,73 @@ fn pane_update_moves_every_pane_behind_its_cli_and_says_how_many_wait() {
     let again = c.call("pane.update", json!({})).unwrap();
     assert_eq!(again, json!({"restarting": 0, "waiting": 1}), "still busy");
     assert_eq!(runs_of(&sb, "claude", busy).len(), 1);
+}
+
+/// Fires the SessionStart of session `id` in `pane`, as Claude Code does with this `source`.
+fn session_starts(sb: &Sandbox, pane: u64, source: &str, id: &str) {
+    let mut start = claude_payload(pane, &sb.home, "SessionStart", json!({"source": source}));
+    start["session_id"] = json!(id);
+    Fake::ready(sb, pane).hook("SessionStart", &start);
+}
+
+#[test]
+fn a_session_moved_to_the_background_stays_in_its_pane_through_updates() {
+    let sb = Sandbox::new("up-bg");
+    install(&sb);
+    install_claude(&sb, "2.1.300");
+    hook_program();
+    let _plyd = sb.start();
+    let (mut c, ws) = sb.control();
+    let pane = create(&mut c, ws, "claude", &sb.home);
+    take_turn(&sb, &mut c, ws, pane);
+    let fake = Fake::ready(&sb, pane);
+    for line in 0..60 {
+        fake.send(&format!(
+            "out {line}: No conversation found with session ID"
+        ));
+    }
+    let copy = "00000000-0000-4000-8000-0000000000b9";
+    session_starts(&sb, pane, "fork", copy);
+    session_starts(&sb, pane, "startup", "00000000-0000-4000-8000-0000000000aa");
+    wait_listed(&mut c, ws, pane, "session_ref", &json!(copy));
+    refuse_resume(&sb, IN_BACKGROUND);
+    for (version, runs) in [("2.1.301", 3), ("2.1.302", 5)] {
+        install_claude(&sb, version);
+        c.call("pane.update", json!({})).unwrap();
+        assert!(
+            eventually(WAIT, || runs_of(&sb, "claude", pane).len() == runs),
+            "{:?}",
+            runs_of(&sb, "claude", pane)
+        );
+        let log = runs_of(&sb, "claude", pane);
+        assert!(
+            log[runs - 2].ends_with(&format!("--resume {copy}")),
+            "{log:?}"
+        );
+        assert!(log[runs - 1].ends_with("argv=attach 396bbeeb"), "{log:?}");
+        wait_listed(&mut c, ws, pane, "status", &json!("idle"));
+        assert_eq!(listed(&mut c, ws, pane)["session_ref"], copy);
+    }
+}
+
+#[test]
+fn a_session_resumed_inside_the_pane_comes_back_before_it_took_a_prompt_there() {
+    let sb = Sandbox::new("up-inres");
+    install(&sb);
+    install_claude(&sb, "2.1.300");
+    hook_program();
+    let _plyd = sb.start();
+    let (mut c, ws) = sb.control();
+    let pane = create(&mut c, ws, "claude", &sb.home);
+    let picked = "00000000-0000-4000-8000-0000000000b8";
+    session_starts(&sb, pane, "resume", picked);
+    wait_listed(&mut c, ws, pane, "session_ref", &json!(picked));
+    install_claude(&sb, "2.1.301");
+    c.call("pane.update", json!({})).unwrap();
+    assert!(
+        eventually(WAIT, || runs_of(&sb, "claude", pane).len() == 2),
+        "the pane was not restarted"
+    );
+    let run = &runs_of(&sb, "claude", pane)[1];
+    assert!(run.ends_with(&format!("--resume {picked}")), "{run}");
 }

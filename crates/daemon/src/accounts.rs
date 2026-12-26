@@ -11,13 +11,10 @@
 //! account only closes the pane, and a failed sign-in leaves it open with what `claude auth login` printed.
 //! `account.changed` says how it ended. One switch runs at a time per CLI; [`codex`] runs Codex's sign-in the same way.
 
-use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 use ply_agents::claude::account::{parse_auth_status, same_account, sign_in_argv, status_argv};
 use ply_proto::control::{AccountChanged, AccountSwitchParams, ErrorBody, ErrorCode, Event};
@@ -25,22 +22,15 @@ use ply_proto::pane::{
     AgentCli, ClaudeAccount, ClaudeAccounts, Cli, Pane, PaneId, PaneStatus, SignInOutcome,
 };
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 use tokio::sync::broadcast;
 
+use crate::claude;
 use crate::daemon::{Shared, unix_now};
 use crate::panes::launch;
 use crate::panes::pane::PaneCmd;
 use crate::panes::registry::{MethodResult, refuse};
 
 pub mod codex;
-
-/// Longest `claude auth status` may take before plyd gives up on it.
-pub const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Most bytes of `claude auth status` output read.
-pub const MAX_STATUS_BYTES: u64 = 64 * 1024;
 
 /// Most accounts remembered; the one signed in to longest ago goes first.
 pub const MAX_KNOWN: usize = 16;
@@ -490,7 +480,7 @@ async fn cli_program(shared: &Shared, cli: AgentCli) -> MethodResult<PathBuf> {
     })
 }
 
-/// Runs `claude auth status --json` in the login environment, bounded by [`STATUS_TIMEOUT`] and [`MAX_STATUS_BYTES`]; its exit status is not used, since it may report a signed-out state with a failure.
+/// The account `claude auth status --json` reports ([`claude::answer`]).
 async fn auth_status(shared: &Shared) -> MethodResult<Option<ClaudeAccount>> {
     let program = cli_program(shared, AgentCli::Claude).await?;
     let fail = |what: String| -> ErrorBody {
@@ -498,38 +488,7 @@ async fn auth_status(shared: &Shared) -> MethodResult<Option<ClaudeAccount>> {
         refuse(ErrorCode::Internal, what)
     };
     let argv = status_argv(&program).map_err(|e| fail(e.to_string()))?;
-    let env = shared.login.get().env_for(&BTreeMap::new());
-    let home = env
-        .get("HOME")
-        .map_or_else(|| PathBuf::from("/"), PathBuf::from);
-    let mut command = Command::new(&argv[0]);
-    command
-        .args(&argv[1..])
-        .env_clear()
-        .envs(&env)
-        .current_dir(home)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let run = async {
-        let mut child = command.spawn()?;
-        let mut out = Vec::new();
-        if let Some(stdout) = child.stdout.take() {
-            stdout.take(MAX_STATUS_BYTES).read_to_end(&mut out).await?;
-        }
-        child.wait().await?;
-        Ok::<_, std::io::Error>(out)
-    };
-    let out = match tokio::time::timeout(STATUS_TIMEOUT, run).await {
-        Ok(Ok(out)) => out,
-        Ok(Err(e)) => return Err(fail(format!("cannot run claude auth status: {e}"))),
-        Err(_) => {
-            return Err(fail(format!(
-                "claude auth status did not answer within {STATUS_TIMEOUT:?}"
-            )));
-        }
-    };
+    let out = claude::answer(shared, &argv).await.map_err(fail)?;
     parse_auth_status(&out).map_err(|e| fail(format!("cannot read claude auth status: {e}")))
 }
 

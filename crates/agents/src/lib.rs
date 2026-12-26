@@ -45,8 +45,8 @@ pub mod version;
 
 pub use adapter::{
     Adapter, AdapterSignal, AgentEvent, AgentSession, COLORTERM, ENV_HOOK_SOCK, ENV_PANE_ID,
-    LAUNCH_FILE, Launch, LaunchRequest, LaunchSpec, PaneFile, SessionStats, StatusSignal, TERM,
-    ToolCall, adapter, cli_name,
+    LAUNCH_FILE, Launch, LaunchRequest, LaunchSpec, PaneFile, Refusal, SessionStats, StatusSignal,
+    TERM, ToolCall, adapter, cli_name,
 };
 pub use error::{Error, Result};
 pub use meta::SessionMeta;

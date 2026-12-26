@@ -23,7 +23,13 @@ if [ "$1" = auth ]; then
   esac
   exit 2
 fi
+if [ "$1" = agents ]; then
+  cat "$HOME/fake-claude-agents.json" 2>/dev/null || printf '[]\n'
+  exit 0
+fi
 args="$*"
+attach=
+[ "$1" = attach ] && attach=$2 && set --
 settings=
 worktree=
 resume=
@@ -42,13 +48,14 @@ if [ -n "$worktree" ]; then
 fi
 cwd=$(pwd -P)
 printf 'launch pane=%s cwd=%s argv=%s\n' "$PLY_PANE_ID" "$cwd" "$args" >> "$HOME/fake-claude.log"
-if [ -n "$resume" ] && [ -f "$HOME/fake-claude-unsaved" ]; then
-  printf 'No conversation found with session ID: %s\r\n' "$resume"
+if [ -n "$resume" ] && [ -f "$HOME/fake-claude-refusal" ]; then
+  printf '%s\r\n' "$(cat "$HOME/fake-claude-refusal")"
   exit 1
 fi
 sid=${resume:-00000000-0000-4000-8000-$(printf '%012d' "$PLY_PANE_ID")}
 source=startup
 [ -n "$resume" ] && source=resume
+[ -n "$attach" ] && settings="$(dirname "$PLY_HOOK_SOCK")/panes/$PLY_PANE_ID/claude-settings.json"
 
 hook() {
   cmd=$(sed -n "s/^ *\"command\": \"\(.* claude $1\)\",\{0,1\}\$/\1/p" "$settings")
@@ -70,10 +77,10 @@ start() {
   fi
 }
 
-printf 'fake claude %s in %s\r\n' "$sid" "$cwd"
+printf 'fake claude %s in %s\r\n' "${attach:-$sid}" "$cwd"
 if [ "$prompt" = "wait-for-start" ]; then
   prompt=
-else
+elif [ -z "$attach" ]; then
   start
 fi
 while IFS= read -r line <&3; do

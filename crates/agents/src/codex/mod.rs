@@ -14,7 +14,7 @@ use ply_proto::hook::HookEnvelope;
 use ply_proto::pane::{AgentCli, Cli, Progress};
 
 use crate::adapter::{
-    Adapter, AdapterSignal, AgentEvent, AgentSession, Launch, LaunchRequest, LaunchSpec,
+    Adapter, AdapterSignal, AgentEvent, AgentSession, Launch, LaunchRequest, LaunchSpec, Refusal,
     SessionStats, StatusSignal, base_env, cli_name, push_prompt, utf8,
 };
 use crate::error::{Error, Result};
@@ -124,6 +124,11 @@ impl Adapter for CodexAdapter {
     }
 
     fn quiet_timeout(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Always the user's to read: a pane resumes only a thread its rollout proves saved.
+    fn refusal(&self, _output: &str) -> Option<Refusal> {
         None
     }
 

@@ -116,6 +116,10 @@ output, which plyd honours (`docs/screen-protocol.md`). ply never passes
 `--model`: a session starts on the user's own default, and the user changes
 model and effort inside the pane.
 
+A pane whose session Claude Code runs in the background is started as
+`claude attach <id>` instead, with the same environment and nothing else on its
+command line (**A Claude Code session in the background**).
+
 **`claude-settings.json`** (`crates/agents/src/claude/settings.rs`). A
 `--settings` file merges with the user's settings and wins over them, so it
 holds only `hooks`, the `statusLine`, and `"theme":"dark-ansi"` when "Use ply
@@ -431,7 +435,7 @@ nothing else:
 
 | Fact | Claude Code | Codex |
 |---|---|---|
-| `session_ref` | `session_id` of the first hook payload; a later SessionStart replaces it | the bound thread id |
+| `session_ref` | `session_id` of the first hook payload; a later SessionStart replaces it, except one with `source: "startup"` | the bound thread id |
 | `model` | `SessionStart.model` | `turn_context.model` |
 | `cwd` | `new_cwd` of CwdChanged, else the payload's `cwd` | `session_meta.cwd`, then `turn_context.cwd` |
 | `worktree` | derived from `cwd` | derived from `cwd` |
@@ -478,7 +482,7 @@ use the same vocabulary. The table lives in
 | From | Signal | Source | To |
 |---|---|---|---|
 | — | spawn | `pane.create`, `pane.resume` | `starting` (a shell pane: `idle`) |
-| any live status | `Ready` | Claude SessionStart (not the one after a compaction) · Codex's first pty output byte | `idle` |
+| any live status | `Ready` | Claude SessionStart (not the one after a compaction, nor a second `startup`) · the first pty output byte of Codex and of `claude attach` | `idle` |
 | `idle`, `waiting_input` | `PromptSubmitted` | Claude UserPromptSubmit · Enter typed in a Codex pane | `running` |
 | `starting`, `idle`, `running` | `TurnStarted` | Codex rollout `event_msg` `task_started` (R48) | `running` |
 | `running` (Codex) | `NoTurnStarted` | plyd: an Enter that made the pane `running` saw no `task_started` within 3 s (R48) | `idle` |
@@ -660,9 +664,11 @@ relaunches one from its `launch.json` (`crates/daemon/src/panes/launch.rs`,
   directory and with the same worktree option, without the prompt it was
   created with. plyd knows this when the CLI never reported a session id.
   Claude Code reports one before the first prompt but saves nothing until then,
-  so its `--resume` exits with "No conversation found"; a resumed process that
-  fails before it is ready is replaced by a fresh one in the pane, with no exit
-  reported.
+  so its `--resume` exits with "No conversation found"; plyd then starts a fresh
+  one in the pane, with no exit reported. Only that answer does: a resume that
+  Claude Code refuses for another reason leaves the pane `exited` with the
+  message on its screen
+  (`a_resume_refused_for_any_other_reason_leaves_its_message_in_the_pane`).
 - **A shell** reopens as a fresh login shell in its last directory (spec 11.3).
   Like an agent pane without a session id it does so at plyd's start without a
   click, and stays `lost` only when that fails (the directory is gone, no
@@ -677,6 +683,35 @@ process, which it then stops, and closes the pane at once when the resume fails
 shows a lost pane as "Lost" and offers no resume of its own yet. The screen is not restored: plyd does
 not keep screens across its own restarts, so a resumed pane starts on an empty
 terminal and the CLI repaints it.
+
+### A Claude Code session in the background
+
+← on an empty prompt (Claude Code's agent list) hands the pane's session to a
+background process of Claude Code, which outlives the pane's own process, plyd
+and the app. (`/bg` does so too, but ends the pane's process, so that pane is
+`exited`.) Two SessionStart hooks follow in either order, both with the pane's id: `source: "fork"` is the
+session's copy, a new session id that holds the conversation from now on, and
+`source: "startup"` an empty session the agent list keeps ready for a next task.
+A process starts up once, so plyd ignores a `startup` in a pane that has a
+session, and `session_ref` follows the copy
+(`moving_a_session_to_the_background_follows_its_copy_and_not_the_agent_lists_spare`).
+
+Claude Code refuses to `--resume` a session while it runs in the background and
+prints the command that opens it. plyd reads the id from that message
+(`Adapter::refusal`, which ignores the terminal's line wraps) and starts
+`claude attach <id>` in the pane, with no exit reported. After a reboot the
+background process is gone: a copy that took a prompt resumes like any session,
+and one that did not is refused with "No conversation found", as an empty session
+is, though Claude Code can still open it. So before plyd starts afresh it looks
+the session up in `claude agents --json --all`
+(`crates/agents/src/claude/background.rs`; at most 10 s) and attaches when it is
+there.
+
+An attached pane is `idle` from its first output on, since attaching fires no
+SessionStart. The background process keeps the pane's `PLY_PANE_ID` and settings
+file, so its hooks report the pane's status as before. It also keeps the Claude
+Code version it started with: an update restarts only the pane's view of it, and
+`claude respawn <id>` moves the session itself.
 
 ## A CLI updated under its panes
 
@@ -717,8 +752,9 @@ frame, the terminal is reset (RIS), and plyd relaunches it as `pane.resume`
 does: `claude --resume <session_ref>` or `codex resume <session_ref>`, in the
 stored directory and with the stored worktree option. It resumes a session the
 process took a prompt in (Claude Code's UserPromptSubmit, Codex's
-`task_started`) or was launched to resume; an empty pane, new or after
-`/clear`, starts its CLI afresh. A new
+`task_started`), was launched to resume, or that goes on with an earlier
+conversation (a SessionStart with `source` `resume` or `fork`); an empty pane,
+new or after `/clear`, starts its CLI afresh. A new
 version that is unknown or below the minimum moves no pane. A relaunch that
 fails leaves the pane `lost` for `pane.resume`, and a `pane.close {kill:true}`
 during the reload closes it. Other clients' connections (`ply-cli`, the tests)
@@ -862,7 +898,9 @@ held in memory like it.
   agent panes are `lost` and the shell is back by itself, `pane.resume` brings a
   `--worktree` Claude pane and a Codex pane back with the same option and
   directory), an agent pane without a conversation starting its CLI afresh by
-  itself, also after Claude Code refused the resume, a
+  itself, also after Claude Code refused the resume, a session in the background
+  opened with `claude attach` and one refused for another reason left with its
+  message, a
   Codex pane lost mid-turn resuming `idle` with its plan and no replayed turn,
   and F3 (closed sessions keep status, times, exit codes and session ids across
   app and plyd restarts).
@@ -872,7 +910,8 @@ held in memory like it.
   running pane moved once its turn ends, a view attached across the reload
   seeing the reset terminal and no exit, unsent typing keeping a pane on its
   old version until Ctrl+U clears it, background work holding one until it is
-  done, a turn that only went silent running on, a pane without a prompt (new, or after `/clear`) starting afresh in its
+  done, a turn that only went silent running on, a session moved to the background and
+  one picked with `/resume` kept, a pane without a prompt (new, or after `/clear`) starting afresh in its
   place, and what `pane.update` counts; `crates/daemon/src/panes/rest.rs` has the
   at-rest rules (the settle times and what counts as typing).
 - `crates/daemon/tests/account.rs`: `account.list` over fake-claude's

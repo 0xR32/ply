@@ -22,7 +22,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ply_agents::LaunchSpec;
+use ply_agents::{LaunchSpec, Refusal};
 use ply_proto::data::{Exit, FetchHistory, Frame, History, MAX_FRAME_LEN};
 use ply_proto::hook::HookEnvelope;
 use ply_proto::pane::{AgentCli, Cli, OptionAsMeta, PaneId, PaneStatus, Rgb};
@@ -37,7 +37,7 @@ use crate::branch;
 use crate::daemon::{Shared, unix_now};
 use crate::osc::{decode_osc7, is_enter, osc9_bodies};
 use crate::panes::agent::Agent;
-use crate::panes::launch;
+use crate::panes::launch::{self, Start};
 use crate::pty::{Geometry, PaneProcess, PtyChannels, PtyWrite};
 use crate::publisher::{AckOutcome, Cadence, ClientWindow, IdleTimer, SyncHold};
 use crate::tail::TailMsg;
@@ -530,7 +530,7 @@ impl PaneTask {
             Arc::clone(&self.shared),
             self.id,
             exited,
-            resume,
+            if resume { Start::Resume } else { Start::Fresh },
         ));
     }
 
@@ -566,23 +566,36 @@ impl PaneTask {
         }
     }
 
-    /// The CLI had nothing saved for the session it was to resume, so it starts a new one in the pane.
-    fn start_afresh(&mut self, code: i32, now: Instant) {
+    /// Why the CLI refused to resume the pane's session; `None` when it did not, or gave a reason the user has to read.
+    fn refusal(&mut self) -> Option<Refusal> {
+        let agent = self.agent.as_ref().filter(|a| a.resume_refused())?;
+        match self.engine.plain_text() {
+            Ok(output) => agent.refusal(&output),
+            Err(e) => {
+                tracing::warn!(pane_id = self.id, error = %e, "cannot read why the CLI refused to resume");
+                None
+            }
+        }
+    }
+
+    /// The CLI cannot resume the session itself: the pane opens the background session it runs as, or starts a new one when nothing was saved.
+    fn relaunch_refused(&mut self, refusal: Refusal, code: i32, now: Instant) {
         tracing::info!(
             pane_id = self.id,
             code,
-            "the CLI could not resume the pane's session; starting it afresh"
+            ?refusal,
+            "the CLI refused to resume the pane's session"
         );
         if let Some(mut agent) = self.agent.take() {
             agent.exit();
         }
         let (stopped, exited) = oneshot::channel();
         self.finish_reload(stopped, now);
-        tokio::spawn(launch::resume_reloaded(
+        tokio::spawn(launch::resume_refused(
             Arc::clone(&self.shared),
             self.id,
             exited,
-            false,
+            refusal,
         ));
     }
 
@@ -1037,10 +1050,10 @@ impl PaneTask {
             return;
         }
         if code != 0
-            && self.agent.as_ref().is_some_and(Agent::resume_refused)
             && !self.shared.registry().closes_on_exit(self.id)
+            && let Some(refusal) = self.refusal()
         {
-            self.start_afresh(code, now);
+            self.relaunch_refused(refusal, code, now);
             return;
         }
         self.after_change(now);

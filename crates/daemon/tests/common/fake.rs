@@ -31,8 +31,11 @@
 //! fake-claude enters `<cwd>/.claude/worktrees/<name>` for `--worktree <name>`, then fires SessionStart (session id
 //! [`claude_session`] of the pane, or the one given to `--resume`, model `claude-example-model`) and, with a prompt,
 //! UserPromptSubmit; the prompt [`WAIT_FOR_START`] holds both back until the `start` command. While
-//! `$HOME/fake-claude-unsaved` exists, `--resume` ends with 1 and "No conversation found", as Claude Code does for a
-//! session that never took a prompt. fake-codex's thread is [`codex_thread`] of the pane, or the one given to `resume`; a resumed one
+//! `$HOME/fake-claude-refusal` exists ([`refuse_resume`]), `--resume` prints it and ends with 1, as Claude Code does
+//! for a session that never took a prompt or runs in the background. `claude attach <id>` fires no SessionStart; its
+//! `hook` command stands for the background session's own hooks, which use the pane's settings file. `claude agents`
+//! prints `$HOME/fake-claude-agents.json`, or an empty list without it.
+//! fake-codex's thread is [`codex_thread`] of the pane, or the one given to `resume`; a resumed one
 //! appends to the rollout it already has.
 
 use std::io::Write;
@@ -57,6 +60,18 @@ pub fn claude_session(pane: u64) -> String {
 /// The thread id fake-codex uses for a fresh pane.
 pub fn codex_thread(pane: u64) -> String {
     format!("00000000-0000-7000-8000-{pane:012}")
+}
+
+/// What Claude Code prints for `--resume` of a session that never took a prompt.
+pub const NOTHING_SAVED: &str =
+    "No conversation found with session ID: 00000000-0000-4000-8000-000000000001";
+
+/// What Claude Code prints for `--resume` of a session that runs as the background session `396bbeeb`.
+pub const IN_BACKGROUND: &str = "That session is running in the background (396bbeeb). Run `claude attach 396bbeeb` to open it, or `claude stop 396bbeeb` first to resume it here. Add --fork-session to branch off a copy instead.";
+
+/// Makes every `claude --resume` print `message` and exit with 1 from now on.
+pub fn refuse_resume(sb: &Sandbox, message: &str) {
+    std::fs::write(sb.home.join("fake-claude-refusal"), message).unwrap();
 }
 
 /// Installs the fakes as `claude` and `codex` in `$HOME/bin` and puts that directory on the login `PATH`.

@@ -93,7 +93,8 @@ crates/agents/src
 ├── adapter.rs       Adapter and AgentSession: launch specs and signals, the contract plyd drives
 ├── claude/          mod.rs (launch, hook payloads → signals) · settings.rs (the hooks-only --settings file) ·
 │                    progress.rs (TodoWrite and Task tools) · usage.rs (status line rate limits, the .claude.json cache) ·
-│                    account.rs (`claude auth status` and `claude auth login` argv, the status parser)
+│                    account.rs (`claude auth status` and `claude auth login` argv, the status parser) ·
+│                    background.rs (`claude agents` argv, the background session of a session id)
 ├── codex/           mod.rs (launch, -c overrides, thread binding) · notify.rs · osc9.rs (classification) ·
 │                    rollout.rs (records, update_plan, discovery) · literal.rs (code-mode JS literals) ·
 │                    usage.rs (token_count rate limits) · account.rs (`codex login` argv, the auth.json and ID token parser)
@@ -114,6 +115,7 @@ crates/daemon/src
 │                    launch.rs (create, resume, restore, the move onto a CLI's update) · mod.rs
 ├── tail.rs          C4: finding and tailing a Codex pane's rollout
 ├── usage.rs         usage.get: Claude panes' status line reports, else the CLIs' own files, bounded, cached 5 s
+├── claude.rs        runs Claude Code's own JSON commands (`claude auth status`, `claude agents`), bounded
 ├── accounts.rs      account.list / account.switch: `claude auth status`, the sign-in pane, the restart on a new sign-in;
 │                    accounts/codex.rs: codex.account / codex.sign_in, auth.json read-only, `codex login`, the same restart
 ├── osc.rs · branch.rs   OSC 7/9 and typed input; the git branch label

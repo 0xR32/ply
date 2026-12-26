@@ -39,6 +39,7 @@
 
 pub mod accounts;
 pub mod branch;
+pub mod claude;
 pub mod config;
 pub mod daemon;
 pub mod db;

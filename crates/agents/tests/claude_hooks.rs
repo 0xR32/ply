@@ -88,6 +88,49 @@ fn session_start_reports_ready_model_and_session_id() {
     );
 }
 
+fn start(s: &mut dyn AgentSession, source: &str, id: &str) -> Vec<AdapterSignal> {
+    let mut payload = fixture("SessionStart.json");
+    payload["source"] = json!(source);
+    payload["session_id"] = json!(id);
+    s.handle(AgentEvent::Hook(&envelope("SessionStart", payload)))
+        .unwrap()
+}
+
+#[test]
+fn moving_a_session_to_the_background_follows_its_copy_and_not_the_agent_lists_spare() {
+    for order in [["fork", "startup"], ["startup", "fork"]] {
+        let mut s = session();
+        start(&mut *s, "startup", "first");
+        for source in order {
+            let signals = start(&mut *s, source, source);
+            if source == "startup" {
+                assert_eq!(signals, [], "{order:?}");
+            } else {
+                assert!(signals.contains(&AdapterSignal::Continues), "{signals:?}");
+            }
+        }
+        assert_eq!(s.meta().session_ref.as_deref(), Some("fork"), "{order:?}");
+    }
+}
+
+#[test]
+fn a_session_continues_a_conversation_when_it_was_resumed_and_not_when_it_is_new() {
+    for (source, continues) in [
+        ("startup", false),
+        ("clear", false),
+        ("compact", false),
+        ("resume", true),
+        ("fork", true),
+    ] {
+        let signals = start(&mut *session(), source, "one");
+        assert_eq!(
+            signals.contains(&AdapterSignal::Continues),
+            continues,
+            "{source}: {signals:?}"
+        );
+    }
+}
+
 #[test]
 fn a_stop_tells_whether_background_work_will_wake_the_session() {
     let mut s = session();
@@ -291,13 +334,10 @@ fn worktree_label_and_cwd_come_from_the_reported_cwd() {
 }
 
 #[test]
-fn a_new_session_start_replaces_the_session_id() {
+fn a_cleared_session_replaces_the_session_id() {
     let mut s = session();
     feed(&mut *s, "SessionStart", "SessionStart.json");
-    let mut cleared = fixture("SessionStart.json");
-    cleared["session_id"] = json!("00000000-0000-4000-8000-000000000009");
-    s.handle(AgentEvent::Hook(&envelope("SessionStart", cleared)))
-        .unwrap();
+    start(&mut *s, "clear", "00000000-0000-4000-8000-000000000009");
     assert_eq!(
         s.meta().session_ref.as_deref(),
         Some("00000000-0000-4000-8000-000000000009")

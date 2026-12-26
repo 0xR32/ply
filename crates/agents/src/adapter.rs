@@ -52,10 +52,24 @@ pub struct LaunchRequest<'a> {
     pub worktree: Option<&'a str>,
     /// The CLI session id to resume (`--resume <id>` / `resume <thread>`).
     pub resume: Option<&'a str>,
+    /// The background session `resume` runs as: the pane opens it (`claude attach <id>`) and passes neither worktree, resume nor prompt. Codex has none and ignores it.
+    pub attach: Option<&'a str>,
     /// First prompt, passed as the CLI's positional prompt argument.
     pub prompt: Option<&'a str>,
     /// The user's own Claude Code `statusLine` setting, which the pane's status line runs after reporting to plyd; Codex ignores it.
     pub status_line: Option<&'a serde_json::Value>,
+}
+
+/// The Claude Code command that opens a background session in a terminal.
+pub(crate) const ATTACH: &str = "attach";
+
+/// Why a CLI refused to resume a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// It has nothing saved for the session.
+    NothingSaved,
+    /// The session runs as the background session with this id, for [`LaunchRequest::attach`].
+    InBackground(String),
 }
 
 /// What plyd needs to spawn a pane: the spec, plus files it must write (mode 0600) before the spawn.
@@ -97,6 +111,11 @@ pub struct LaunchSpec {
 }
 
 impl LaunchSpec {
+    /// Whether the spawn opens a Claude Code background session, which another process runs, rather than running the session itself.
+    pub fn attaches(&self) -> bool {
+        self.cli == Cli::Claude && self.argv.get(1).is_some_and(|arg| arg == ATTACH)
+    }
+
     /// Serialises the spec as pretty JSON for [`LAUNCH_FILE`]; fails only if serde_json does.
     pub fn to_json(&self) -> Result<String> {
         serde_json::to_string_pretty(self).map_err(json("launch spec"))
@@ -145,6 +164,8 @@ pub enum AdapterSignal {
     Progress(Option<Progress>),
     /// The session metadata changed; carries the full new value for `pane.meta` and the database.
     Meta(SessionMeta),
+    /// The session that just started goes on with an earlier one's conversation, so the CLI can resume it before it takes a prompt.
+    Continues,
     /// Whether work in the background or a scheduled wakeup will start another turn by itself, which stopping the process would lose; sent when it changes.
     Background(bool),
     /// Codex notify named this thread and the pane has no rollout yet: tail `rollout-*-<thread_id>.jsonl` if it exists (R28).
@@ -277,6 +298,9 @@ pub trait Adapter: Send + Sync {
 
     /// Silence after which a `running` pane with no hook becomes `idle` ([`StatusSignal::QuietTimeout`]); `None` disables it.
     fn quiet_timeout(&self) -> Option<Duration>;
+
+    /// Why the CLI ended instead of resuming a session, read from what it printed (`output`, which a terminal may have wrapped); `None` when it gave another reason.
+    fn refusal(&self, output: &str) -> Option<Refusal>;
 
     /// Whether `signal` is the CLI confirming it took a prompt typed into it: the pane's session then has a turn to resume, and its input is empty again.
     fn acknowledges_prompt(&self, signal: &StatusSignal) -> bool;
