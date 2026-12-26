@@ -245,9 +245,12 @@ The app is the Swift package in `macos/`: `PlyKit` holds the protocol side
 **Which panes attach.** Only the active tab's panes have a view, laid out by
 count (Ruling R56): one fills the tab, two and three are equal full-height
 columns, four are equal quadrants, in position order. While the tab is zoomed
-only the focused pane is drawn; the others stay attached. Switching tabs
-detaches the panes the new tab does not hold and attaches its own, each
-answered with a Snapshot. Hidden panes keep running and emulating in plyd;
+the focused pane is grown and the others are 52 pt strips without a terminal; they
+stay attached at the size they had. The answer card and the overview also read panes that are not on screen: such
+a connection attaches at the grid the pane has on its own screen, so no program is told of a new size, and
+closes with the card or the overview. Switching tabs
+attaches the new tab's panes at once, each answered with a Snapshot, and
+detaches the old tab's 0.29 s later, when they have slid out of view. Hidden panes keep running and emulating in plyd;
 their status keeps arriving over C1.
 
 **The connection** (`DataConnection.swift`). A view attaches when it is first
@@ -291,6 +294,15 @@ in the underline colour) and strikethrough are drawn; overline and blink are
 not. The selection is painted in the theme's selection colour behind the text,
 and a ⌘-hovered link is underlined in the cursor colour.
 
+**Where you stopped reading.** Leaving a pane, or the window, keeps the absolute
+line of its last row with text and that row (`Mark.swift`). On return, when the row is still there, a
+line in the accent colour with "you left here 6 min ago" takes the place below it and the header counts what came after,
+"+N lines ⌘L". A screen that was cleared or rewritten, or a line that has left the scrollback, has no mark; the alternate screen has
+none either. Typing into the pane, or leaving it again, takes the mark away.
+
+**Held.** While the new-pane form is open, the views beside it keep their grid whatever
+their frame, and show its last rows; they send one RESIZE when the form is gone, if their frame has changed.
+
 **The cursor** is a block (85 % opaque, its character redrawn in the theme's
 cursor-text colour), a bar, an underline or a hollow block, as the program asks,
 in the cursor colour; an unfocused pane, or any pane while the window is not
@@ -298,19 +310,42 @@ key, draws a hollow block. It shows while it is visible and
 the program has DECTCEM on, and blinks at 530 ms while the pane has focus and
 the program asked for a blinking cursor.
 
-**The header** (`Views.swift`) shows the pane's position, project, branch and
-worktree, how far back the view is scrolled (a click returns to the live
-screen), plan progress, CLI and model, and a status badge (Starting, Running,
-Needs you, Done, Your turn, Exited n, Lost, or the shell's name for a shell).
+**The header** (`Views.swift`) shows the pane's address in the bar (3.2 is the
+second pane of the third folder), project, branch and worktree, how far back
+the view is scrolled (a click returns to the live screen), plan progress and
+current step, model, and a status badge (Starting, Running, Needs you, Finished,
+Your turn, Exited n, Lost, or the shell's name for a shell). A narrow pane
+leaves out the model, then the step, then the branch.
 Each pane is a card with rounded corners (concentric with the window's on
 macOS 26) and a hairline edge, 6 pt from its neighbours and the window's edges
-on the bar's colour; with more than one pane the focused one has a 2 pt accent
-border instead, and a pane that needs you an amber one. The top bar is the
+on the bar's colour; a pane that needs you has a 2 pt amber edge instead, and
+with more than one pane the focused one a 2 pt edge in the accent, which moves
+to the next pane at once.
+
+**The top bar** (`TopBar.swift`) is the
 title bar of an empty compact toolbar (40 pt on macOS 26), so AppKit itself
 keeps the window buttons in its middle; in full screen the toolbar hides with
-the menu bar and the top bar is 38 pt. Tabs share one width, 150 pt shrinking
-to 72 pt when the bar fills, with a separator between two unselected.
-A TITLE names the pane while plyd's record has no title.
+the menu bar and the top bar is 38 pt. It has one item per folder: the tabs
+whose first pane opened in the same project, in the order the projects first
+appear (`folders` in PlyKit's `Folders.swift`). A tab stays in its folder while
+the app runs, also when its agent moves to another directory; the header follows
+the agent. Two repositories whose folders
+have the same name share an item, and a sign-in's tab has its own. An item holds
+a cell for each pane, grouped by tab, and the tabs are the folder's screens. A
+cell's picture says whether the pane needs you, runs (filled by the plan's
+progress), finished while you were elsewhere, waits for your next prompt, is a
+shell, failed or ended; "finished" lasts until the pane is focused and is not
+stored. Past eight cells, panes you have read fold into "+N". When the names do
+not fit, only the current folder keeps its name; when that does not fit either,
+the bar scrolls to it. A TITLE names the pane while plyd's record has no title.
+
+**Moving between tabs.** The keyboard and the new panes switch at once. The
+picture follows in 140 ms: the panes come in over 36 pt from the side they lie
+on, left or right for another folder and above or below for a screen of the
+same one, while the old ones fade out the other way. Core Animation moves each
+tab's layer (`Slide` in `Views.swift`), so terminals that draw meanwhile cost
+the slide no frame. Pane sizes are never animated, since every resize makes the
+CLI draw again. With Reduce Motion the panes fade for 80 ms without moving.
 
 ## Selection, clipboard, scrollback and search
 
@@ -482,7 +517,9 @@ p99 and 509 µs max, and 21 / 34 / 62 / 78 µs while another pane streamed
   blanks, a double click takes a word with path characters, find is
   case-insensitive and oldest first, a link is found under the pointer without
   its trailing punctuation and a soft-wrapped link opens whole; `DropsTests`:
-  dropped paths are escaped as terminals type them; `PlydTests`: a shell pane
+  dropped paths are escaped as terminals type them; `FoldersTests`: which tabs
+  share a folder, the addresses, the ways between screens and panes, which cells
+  fold and what each says; `PlydTests`: a shell pane
   in a sandboxed plyd runs typed input, resizes and reports its exit.
 - `crates/daemon/tests/lifecycle.rs`:
   `an_osc_11_query_is_answered_with_the_palette_background` and

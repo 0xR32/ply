@@ -17,8 +17,13 @@ public final class DataConnection: @unchecked Sendable {
     private var titleStore = ""
     private var exitStore: Int32?
 
+    private var wakeStore: (@Sendable () -> Void)?
+
     /// Runs on the main queue when new frames were applied since the last wake was consumed.
-    public var onWake: (@Sendable () -> Void)?
+    public var onWake: (@Sendable () -> Void)? {
+        get { lock.withLock { wakeStore } }
+        set { lock.withLock { wakeStore = newValue } }
+    }
 
     public init(paneId: PaneID, socketPath: String = Paths.dataSocket.path) {
         self.paneId = paneId
@@ -37,6 +42,9 @@ public final class DataConnection: @unchecked Sendable {
 
     /// Clears the wake flag; the next applied frame wakes again.
     public func consumeWake() { lock.withLock { dirty = false } }
+
+    /// Whether a size was set, so that the pane is attached or about to be.
+    public var sized: Bool { lock.withLock { grid != nil } }
 
     /// Attaches on the first call, sends RESIZE when the grid changes later.
     public func ensureGrid(_ g: Geometry) {

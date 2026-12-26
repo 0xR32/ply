@@ -3,8 +3,8 @@
 ply is a macOS app that runs the real `claude` (Claude Code) and `codex` (Codex CLI) terminal UIs side by side, each
 in its own terminal pane, and adds what a terminal multiplexer lacks: a status per pane (running, needs permission,
 needs input, your turn, exited), progress from the agent's own plan, a stored history of every session, the CLIs' own
-worktrees, and a keyboard-first layout of tabs with up to four panes each (side by side up to three, quadrants at
-four). The agents keep running when the window closes.
+worktrees, and a keyboard-first layout: one item per folder in the bar, its panes on screens of up to four (side by
+side up to three, quadrants at four). The agents keep running when the window closes.
 
 ply is **not** an LLM wrapper. It makes no network requests, calls no model API, holds no keys, rewrites no prompts,
 hands no transcripts between CLIs and never picks a model or effort level: those are changed inside the CLI session.
@@ -15,7 +15,7 @@ ply only manages terminal panes and tracks and stores sessions.
 Two processes cooperate over three local Unix-socket protocols:
 
 - **Ply.app** is a native macOS app in Swift (`macos/`: AppKit and SwiftUI, the terminal drawn with CoreText). It
-  draws the tabs, panes, the new-pane sheet, the account menu and the terminal view, and sends control requests. Each
+  draws the bar, panes, the new-pane form, the overview, the answer card, the account menu and the terminal view, and sends control requests. Each
   visible pane's screen rows are decoded on a thread of their own and a pane redraws only when its rows changed, so
   an idle window draws nothing. Text is selected with the mouse and copied with ⌘C, ⌘F finds in a pane's scrollback,
   ⌘-click opens a link, dropped files are typed as paths, ⌘V pastes text or an image (saved, then typed as a path the

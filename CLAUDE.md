@@ -3,7 +3,7 @@
 ## What this repository is
 
 **ply**: a local macOS app that runs the real `claude` (Claude Code) and `codex`
-(Codex CLI) TUIs in terminal panes — tabs across the top, up to four panes per tab —
+(Codex CLI) TUIs in terminal panes — one item per folder across the top, up to four panes per tab —
 and adds what a terminal multiplexer lacks: status per pane ("needs you", "your
 turn", running, exited), progress from the agent's own plan, the model the
 session reports, stored session history and the CLIs' own worktrees.
@@ -20,7 +20,7 @@ map. `docs/` has one document per subject (see the doc map below).
 
 | | |
 |---|---|
-| the app | `macos/` (Swift package `Ply`, binary `ply`) — AppKit and SwiftUI, the terminal drawn with CoreText; what `just dmg` bundles. `PlyKit` is the protocol side with no UI: C1/C2 wire types held to the golden files, `Replica`, `DataConnection` (C2 per pane, decoded off the main thread), `Control` (the C1 client), `Selection`, `Directories`, `Drops`, `Launcher`. `PlyUI` is the window: `App.swift` (window, menu bar, every ⌘ chord), `AppModel.swift`, `TerminalView.swift`, `Views.swift`, `NewPaneSheet.swift`, `AccountMenu.swift`. Geist Mono and the icon the bundle uses are in `macos/assets/` |
+| the app | `macos/` (Swift package `Ply`, binary `ply`) — AppKit and SwiftUI, the terminal drawn with CoreText; what `just dmg` bundles. `PlyKit` is the protocol side with no UI: C1/C2 wire types held to the golden files, `Replica`, `DataConnection` (C2 per pane, decoded off the main thread), `Control` (the C1 client), `Selection`, `Folders` (the bar's folders and addresses), `Question` (a dialog read off a screen), `Round`, `Mark`, `Overview`, `Directories`, `Drops`, `Launcher`. `PlyUI` is the window: `App.swift` (window, menu bar, every ⌘ chord), `AppModel.swift`, `TerminalView.swift`, `TopBar.swift`, `Views.swift`, `Waiting.swift` and `Closing.swift` (⌘J, the answer card, closing and undo), `NewPane.swift`, `Panels.swift`, `AccountMenu.swift`. Geist Mono and the icon the bundle uses are in `macos/assets/` |
 | the daemon | `crates/daemon` (`plyd`): ptys, one libghostty-vt terminal per pane, the C1 and C2 servers, SQLite, the LaunchAgent, `usage.get` (Claude panes' status line reports and the CLIs' own usage records, read-only), the Claude account switch (`accounts.rs`) and Codex's sign-in (`accounts/codex.rs`) |
 | the terminal engine | `crates/term` (`ply-term`) over `crates/ghostty-sys`, whose `build.rs` downloads pristine ghostty 0fa3d57 (libghostty-vt 1.0.0, SHA-256-verified) and builds libghostty-vt from it with Zig; its `Replica` is the C2 decoder the daemon's tests read frames with |
 | the agent adapters | `crates/agents` (`ply-agents`): launch specs, the Claude hooks file, hook/notify/OSC 9/rollout parsing, progress, the version check, the plan-usage parsers |

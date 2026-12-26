@@ -131,13 +131,19 @@ macos/               (Swift package `Ply`, binary `ply`; `swift test` runs its t
 │                    DataConnection.swift (C2 per pane on its own thread: attach, ack, history, re-attach
 │                    100 ms → 2 s), Replica.swift (the screen from Snapshots, Deltas and History), Selection.swift
 │                    (copy text, words, find, links), Directories.swift (the new-pane folder suggestions),
+│                    Folders.swift (the bar's folders, addresses, pane frames and what a cell says),
+│                    Question.swift (a permission dialog read off a screen), Round.swift (the order ⌘J goes in),
+│                    Mark.swift (where the user stopped reading), Overview.swift (the overview's frames),
 │                    Drops.swift (dropped files and pasted images), Palette.swift (the theme for the accent),
 │                    Launcher.swift (finding and starting plyd), Socket.swift, Models.swift
 ├── Sources/PlyUI    AppKit and SwiftUI: App.swift (the window, the menu bar and every ⌘ chord), AppModel.swift
 │                    (tabs, focus, layout.save, events), TerminalView.swift (CoreText drawing, keys and IME, mouse,
 │                    selection, scrollback, drops), PaneController.swift (one pane: its connection, view and find),
-│                    Views.swift (top bar, tabs, account chips, the pane grid, headers, find bar),
-│                    NewPaneSheet.swift, AccountMenu.swift, KeyField.swift, Keys.swift, Theme.swift
+│                    TopBar.swift (folders, pane cells, the waiting pill, the account button),
+│                    Views.swift (the pane grid and its slides, headers, find bar),
+│                    Waiting.swift (⌘J, the answer card's question, panes read off screen), Closing.swift
+│                    (close and undo), NewPane.swift (the new-pane form), Panels.swift (the card, the overview,
+│                    the strips beside a grown pane), AccountMenu.swift, KeyField.swift, Keys.swift, Theme.swift
 └── Sources/Ply      main.swift
 ```
 
@@ -151,10 +157,10 @@ because Codex probes within 250 ms. Dirty rows become a per-client Delta; while
 DEC 2026 synchronized output is open no Delta is built (150 ms cap); an idle pane
 sends nothing and is compressed after it goes quiet.
 
-In the app, only the active tab's panes have a view, which the grid lays out
-as equal columns up to three and quadrants at four (only the focused one is
-drawn while the tab is zoomed); plyd caps a tab at four panes (`tab_full`). Each
-view's connection (`DataConnection.swift`) reads and decodes C2 on a thread of
+In the app, only the active tab's panes have a view (and for 0.29 s those of the
+tab just left, while they slide away), which the grid lays out as equal columns
+up to three and quadrants at four (while the tab is zoomed the focused one is grown
+and the others are strips); plyd caps a tab at four panes (`tab_full`). Each view's connection (`DataConnection.swift`) reads and decodes C2 on a thread of
 its own into a `Replica` and wakes the view once per batch of frames; the view
 redraws once per wake, and an idle pane costs nothing. The terminal view
 (`TerminalView.swift`) draws each row as background rectangles and one CoreText

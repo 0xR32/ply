@@ -13,256 +13,212 @@ struct RootView: View {
                 PaneGrid(model: model)
                     .padding([.horizontal, .bottom], Chrome.gutter)
             }
+            .overlay(alignment: .topTrailing) {
+                if let card = model.card {
+                    let left = g.size.width - Chrome.cardEdge - 440
+                    Arrive(way: .point(CGSize(width: (model.cellAt[card.id] ?? g.size.width) - left, height: -32)), seconds: Motion.card, content: CardView(model: model, card: card))
+                        .shadow(color: .black.opacity(0.5), radius: 17, y: 14)
+                        .padding(.top, (g.safeAreaInsets.top > 0 ? g.safeAreaInsets.top : Chrome.barHeight) + 7)
+                        .padding(.trailing, Chrome.cardEdge)
+                        .id(card.id)
+                        .transition(.asymmetric(insertion: .identity, removal: .opacity))
+                }
+            }
+            .animation(.easeOut(duration: Motion.leave), value: model.card?.id)
             .ignoresSafeArea()
         }
         .background(Color(hex: Chrome.bar))
         .overlay(alignment: .bottom) {
-            if let n = model.notice {
-                Text(n)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color(hex: Chrome.text))
-                    .lineLimit(2)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Color(hex: 0x1C1F28), in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.35), radius: 10, y: 3)
-                    .padding(.bottom, 18)
-                    .padding(.horizontal, 40)
-                    .transition(.opacity)
+            VStack(spacing: 8) {
+                notice
+                ClosedToast(model: model)
             }
+            .padding(.bottom, 22)
         }
         .animation(.easeOut(duration: 0.15), value: model.notice)
-        .sheet(item: $model.sheet) { target in
-            NewPaneSheet(model: model, f: model.form, target: target)
-        }
+        .animation(.easeOut(duration: Motion.leave), value: model.closings.isEmpty)
         .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder private var notice: some View {
+        if let n = model.notice {
+            Text(n)
+                .font(.system(size: 12))
+                .foregroundStyle(Color(hex: Chrome.text))
+                .lineLimit(2)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Color(hex: 0x1C1F28), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+                .shadow(color: .black.opacity(0.35), radius: 10, y: 3)
+                .padding(.horizontal, 40)
+                .transition(.opacity)
+        }
     }
 }
 
 /// A one-pixel line at the screen's scale.
 struct Hairline: View {
-    var vertical: Bool
     @Environment(\.displayScale) private var scale
 
     var body: some View {
         Rectangle()
             .fill(Chrome.hairline)
-            .frame(width: vertical ? 1 / scale : nil, height: vertical ? nil : 1 / scale)
+            .frame(height: 1 / scale)
     }
-}
-
-// MARK: the top bar
-
-struct TopBar: View {
-    @ObservedObject var model: AppModel
-    var trafficLights: Bool
-
-    var body: some View {
-        let all = model.allPanes
-        let counts = [(Cli.claude, "claude"), (.codex, "codex"), (.shell, shellName)]
-            .map { cli, name in (all.filter { $0.cli == cli }.count, name) }
-            .filter { $0.0 > 0 }
-            .map { "\($0.0) \($0.1)" }
-            .joined(separator: " · ")
-        let waiting = all.filter(\.needsYou).count
-        HStack(spacing: 2) {
-            HStack(spacing: 0) {
-                ForEach(model.tabs.indices, id: \.self) { i in
-                    if i > 0 {
-                        let lit = [i - 1, i].contains(model.active) || [i - 1, i].contains(model.hoverTab ?? -1)
-                        Hairline(vertical: true).frame(height: 14).opacity(lit ? 0 : 1)
-                    }
-                    TabItem(model: model, index: i)
-                }
-            }
-            Button { model.openNewPane(.tab) } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(Color(hex: Chrome.text3))
-            .help("New Tab (⌘T)")
-            Spacer(minLength: 12)
-            if !counts.isEmpty {
-                Text(counts)
-                    .font(.system(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(Color(hex: Chrome.text3))
-                    .lineLimit(1)
-                    .padding(.trailing, 8)
-            }
-            if waiting > 0 {
-                Button { model.nextWaiting() } label: {
-                    HStack(spacing: 5) {
-                        Text(waiting == 1 ? "1 needs you" : "\(waiting) need you")
-                            .font(.system(size: 11, weight: .semibold))
-                            .monospacedDigit()
-                        Text("⌘J").font(.system(size: 10)).opacity(0.6)
-                    }
-                    .foregroundStyle(Color(hex: Chrome.amber))
-                    .padding(.horizontal, 8)
-                    .frame(height: 22)
-                    .background(Color(hex: Chrome.amber, 0.13), in: RoundedRectangle(cornerRadius: 5))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Go to the next pane that needs you")
-                .padding(.trailing, 6)
-            }
-            AccountChips(model: model)
-        }
-        .padding(.leading, trafficLights ? Chrome.barLeading : 10)
-        .padding(.trailing, 10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(WindowDragArea())
-        .background(Color(hex: Chrome.bar))
-    }
-}
-
-struct TabItem: View {
-    @ObservedObject var model: AppModel
-    let index: Int
-
-    var body: some View {
-        let ids = model.tabs[index]
-        let panes = ids.compactMap { model.infos[$0] }
-        let active = index == model.active
-        let hover = model.hoverTab == index
-        let name = model.tabNames.indices.contains(index) && !model.tabNames[index].isEmpty
-            ? model.tabNames[index]
-            : panes.first.map { $0.project ?? URL(fileURLWithPath: $0.cwd).lastPathComponent } ?? "Tab \(index + 1)"
-        Button { model.showTab(index) } label: {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(Color(hex: tabDot(panes, accent: model.accentHex)))
-                    .frame(width: 6, height: 6)
-                Text(name)
-                    .font(.system(size: 12, weight: active ? .semibold : .regular))
-                    .foregroundStyle(Color(hex: active ? Chrome.text : Chrome.text2))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if ids.count > 1 {
-                    Text("\(ids.count)")
-                        .font(.system(size: 10, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(Color(hex: Chrome.text3))
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(minWidth: 72, idealWidth: 150, maxWidth: 150, minHeight: 24, maxHeight: 24)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(Color.white.opacity(active ? 0.09 : hover ? 0.04 : 0))
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { model.hoverTab = $0 ? index : model.hoverTab == index ? nil : model.hoverTab }
-        .help(index < 9 ? "\(name) (⌘\(index + 1))" : name)
-    }
-}
-
-struct AccountChips: View {
-    @ObservedObject var model: AppModel
-
-    var body: some View {
-        HStack(spacing: 4) {
-            if let a = model.accounts {
-                chip(
-                    dot: a.signingIn != nil ? Chrome.amber : a.current.map { ["team", "enterprise"].contains($0.plan ?? "") ? model.accentHex : Chrome.mint } ?? Chrome.idle,
-                    text: a.signingIn != nil ? "Signing in to Claude…" : a.current?.email ?? "Claude signed out"
-                )
-            }
-            if let c = model.codex {
-                chip(
-                    dot: c.signingIn != nil ? Chrome.amber : c.current == nil ? Chrome.idle : Chrome.mint,
-                    text: c.signingIn != nil ? "Signing in to Codex…" : c.current.map { "Codex · \($0.apiKey ? "API key" : $0.email ?? "ChatGPT")" } ?? "Codex signed out"
-                )
-            }
-        }
-    }
-
-    private func chip(dot: UInt32, text: String) -> some View {
-        Button { AccountMenu.show(model) } label: {
-            HStack(spacing: 6) {
-                Circle().fill(Color(hex: dot)).frame(width: 6, height: 6)
-                Text(text)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color(hex: Chrome.text2))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 200, alignment: .leading)
-                    .fixedSize()
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 22)
-            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Accounts (⌘⇧A)")
-    }
-}
-
-/// The bar's empty space: drags the window, and a double click does what the title bar's would.
-struct WindowDragArea: NSViewRepresentable {
-    final class DragView: NSView {
-        override func mouseDown(with e: NSEvent) {
-            guard let w = window else { return }
-            if e.clickCount == 2 {
-                switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
-                case "Minimize": w.performMiniaturize(nil)
-                case "None": break
-                default: w.performZoom(nil)
-                }
-                return
-            }
-            w.performDrag(with: e)
-        }
-    }
-
-    func makeNSView(context: Context) -> NSView { DragView() }
-    func updateNSView(_ v: NSView, context: Context) {}
 }
 
 // MARK: panes
 
+/// The current tab's panes, and the tab just left while it slides away.
 struct PaneGrid: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        let cs = model.controllers
-        Group {
-            if cs.isEmpty {
-                VStack(spacing: 10) {
-                    Text("No panes")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color(hex: Chrome.text2))
-                    Button("New Tab") { model.openNewPane(.tab) }
-                        .keyboardShortcut("t", modifiers: .command)
-                        .controlSize(.large)
+        let bar = model.bar
+        GeometryReader { g in
+            let _ = model.gridSize = g.size
+            ZStack(alignment: .topLeading) {
+                if model.controllers.isEmpty, model.form == nil {
+                    VStack(spacing: 10) {
+                        Text("No panes")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color(hex: Chrome.text2))
+                        Button("New Pane") { model.openForm(.screen) }
+                            .controlSize(.large)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.zoomed, cs.indices.contains(model.focused) {
-                PaneView(c: cs[model.focused], model: model)
-            } else if cs.count == 4 {
-                VStack(spacing: Chrome.gutter) {
-                    row(Array(cs[0..<2]))
-                    row(Array(cs[2..<4]))
+                ForEach(model.stages) { s in
+                    Slide(stage: s, content: panes(s, bar, in: g.size))
+                        .frame(width: g.size.width, height: g.size.height)
+                        .zIndex(s.exit == nil ? 1 : 0)
                 }
-            } else {
-                row(cs)
+                if let f = model.form {
+                    let r = place(of: f, in: g.size)
+                    Arrive(way: .back, seconds: Motion.card, content: NewPaneView(model: model, f: f, width: min(r.width, NewPaneView.widest)))
+                        .frame(width: r.width, height: r.height)
+                        .offset(x: r.minX, y: r.minY)
+                        .zIndex(2)
+                }
+                if model.overview {
+                    Arrive(way: .back, seconds: Motion.overview, content: OverviewPanel(model: model, size: g.size))
+                        .frame(width: g.size.width, height: g.size.height)
+                        .zIndex(3)
+                        .transition(.asymmetric(insertion: .identity, removal: .opacity))
+                }
             }
+            .animation(.easeOut(duration: Motion.leave), value: model.overview)
         }
     }
 
-    private func row(_ cs: [PaneController]) -> some View {
-        HStack(spacing: Chrome.gutter) {
-            ForEach(cs, id: \.paneId) { c in
-                PaneView(c: c, model: model)
+    /// The new pane's own frame, larger where the form would not fit, toward the middle of the screen.
+    private func place(of f: NewPaneForm, in size: CGSize) -> CGRect {
+        guard f.target == .here, let r = paneRects(count: model.controllers.count + 1, in: size, gutter: Chrome.gutter).last else { return CGRect(origin: .zero, size: size) }
+        let w = min(max(r.width, 460), size.width), h = min(max(r.height, 380), size.height)
+        return CGRect(x: r.maxX - w, y: r.maxY - h, width: w, height: h)
+    }
+
+    private func panes(_ s: Stage, _ bar: [Folder], in size: CGSize) -> some View {
+        let n = s.controllers.count, forming = s.exit == nil && model.form?.target == .here
+        let grown = n > 1 && !forming ? s.zoomed : nil
+        let rects = grown.map { grownRects(count: n, grown: $0, in: size, gutter: Chrome.gutter, sliver: Chrome.sliver) }
+            ?? paneRects(count: forming ? n + 1 : n, in: size, gutter: Chrome.gutter)
+        return ZStack(alignment: .topLeading) {
+            ForEach(Array(s.controllers.enumerated()), id: \.element.paneId) { i, c in
+                let r = rects[i]
+                if grown != nil, grown != i {
+                    Sliver(model: model, id: c.paneId, height: r.height)
+                        .frame(width: r.width, height: r.height)
+                        .offset(x: r.minX, y: r.minY)
+                } else {
+                    PaneView(c: c, model: model, address: bar.address(of: c.paneId)?.text ?? "", unread: model.unread.contains(c.paneId), hints: model.hints,
+                             arrow: model.hints && grown == nil && s.exit == nil ? Direction.allCases.first { neighbour(of: model.focused, count: n, $0) == i } : nil,
+                             alone: n == 1 || forming, width: r.width)
+                        .frame(width: r.width, height: r.height)
+                        .offset(x: r.minX, y: r.minY)
+                }
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+}
+
+/// Hosts one tab's panes in a view whose layer Core Animation moves, so that work on the main thread costs the slide no frame.
+struct Slide<Content: View>: NSViewRepresentable {
+    let stage: Stage
+    let content: Content
+
+    func makeNSView(context: Context) -> SlideView<Content> {
+        SlideView(content, from: stage.entry)
+    }
+
+    func updateNSView(_ v: SlideView<Content>, context: Context) {
+        v.host.rootView = content
+        v.go(to: stage.exit)
+    }
+}
+
+final class SlideView<Content: View>: NSView {
+    let host: NSHostingView<Content>
+    private var exit: CGSize?
+
+    init(_ content: Content, from entry: CGSize?) {
+        host = NSHostingView(rootView: content)
+        super.init(frame: .zero)
+        wantsLayer = true
+        host.sizingOptions = []
+        host.autoresizingMask = [.width, .height]
+        addSubview(host)
+        if let entry { move(from: (entry, 0), to: (.zero, 1)) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ p: NSPoint) -> NSView? { exit == nil ? super.hitTest(p) : nil }
+
+    /// Slides out toward `to`, or back in with nil, from wherever an unfinished slide has brought the panes.
+    func go(to: CGSize?) {
+        guard to != exit else { return }
+        let now = host.layer?.presentation()
+        let from = (now?.value(forKeyPath: "transform.translation") as? CGSize ?? exit ?? .zero, now?.opacity ?? (exit == nil ? 1 : 0))
+        exit = to
+        host.alphaValue = to == nil ? 1 : 0
+        move(from: from, to: (to ?? .zero, to == nil ? 1 : 0))
+    }
+
+    private func move(from: (CGSize, Float), to: (CGSize, Float)) {
+        let shift = CABasicAnimation(keyPath: "transform.translation"), fade = CABasicAnimation(keyPath: "opacity"), both = CAAnimationGroup()
+        (shift.fromValue, shift.toValue) = (from.0, to.0)
+        (fade.fromValue, fade.toValue) = (from.1, to.1)
+        both.animations = [shift, fade]
+        both.duration = Motion.slide
+        both.timingFunction = Motion.curve
+        host.layer?.add(both, forKey: "slide")
+    }
+}
+
+/// The pane card's rounded outline, concentric with the window's corners where macOS can say what those are.
+struct PaneEdge: View {
+    var color: Color
+    var width: CGFloat
+    /// Paints this over the corners outside the outline, which also covers the AppKit terminal beneath.
+    var outside: Color?
+
+    var body: some View {
+        if #available(macOS 26, *) {
+            let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(Chrome.paneRadius)), isUniform: true)
+            ZStack {
+                if let outside { Rectangle().subtracting(shape).fill(outside) }
+                shape.stroke(color, lineWidth: width).padding(width / 2)
+            }
+        } else {
+            let shape = RoundedRectangle(cornerRadius: Chrome.paneRadius, style: .continuous)
+            ZStack {
+                if let outside { Rectangle().subtracting(shape).fill(outside) }
+                shape.strokeBorder(color, lineWidth: width)
             }
         }
     }
@@ -271,39 +227,29 @@ struct PaneGrid: View {
 struct PaneView: View {
     @ObservedObject var c: PaneController
     let model: AppModel
+    let address: String
+    let unread: Bool
+    let hints: Bool
+    let arrow: Direction?
+    /// The tab's only pane, which needs no mark for having the keyboard.
+    let alone: Bool
+    let width: CGFloat
 
     var body: some View {
-        let edge: UInt32? = c.shown?.needsYou == true ? Chrome.amber : c.focused && model.controllers.count > 1 ? model.accentHex : nil
+        let edge: UInt32? = c.shown?.needsYou == true ? Chrome.amber : c.focused && !alone ? model.accentHex : nil
         VStack(spacing: 0) {
-            PaneHeader(c: c, accent: model.accentHex)
+            PaneHeader(c: c, accent: model.accentHex, address: address, unread: unread, hints: hints, arrow: arrow, width: width)
                 .onTapGesture(count: 2) {
-                    model.setFocus(c.position)
+                    model.focusPane(c.paneId)
                     model.toggleZoom()
                 }
                 .onTapGesture { c.clicked() }
             if c.findOpen { FindBar(c: c) }
             TerminalHost(c: c)
         }
-        .frame(minWidth: 120, maxWidth: .infinity, minHeight: 80, maxHeight: .infinity)
-        .overlay { card(edge.map { Color(hex: $0) }).allowsHitTesting(false) }
-    }
-
-    /// Rounds the pane by painting the gutter over its corners, which also covers the AppKit terminal beneath.
-    @ViewBuilder private func card(_ edge: Color?) -> some View {
-        let gutter = Color(hex: Chrome.bar)
-        let width = edge == nil ? 1 : Chrome.paneBorder
-        if #available(macOS 26, *) {
-            let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(Chrome.paneRadius)), isUniform: true)
-            ZStack {
-                Rectangle().subtracting(shape).fill(gutter)
-                shape.stroke(edge ?? Chrome.hairline, lineWidth: width).padding(width / 2)
-            }
-        } else {
-            let shape = RoundedRectangle(cornerRadius: Chrome.paneRadius, style: .continuous)
-            ZStack {
-                Rectangle().subtracting(shape).fill(gutter)
-                shape.strokeBorder(edge ?? Chrome.hairline, lineWidth: width)
-            }
+        .overlay {
+            PaneEdge(color: edge.map { Color(hex: $0) } ?? Chrome.hairline, width: edge == nil ? 1 : Chrome.paneBorder, outside: Color(hex: Chrome.bar))
+                .allowsHitTesting(false)
         }
     }
 }
@@ -311,79 +257,93 @@ struct PaneView: View {
 struct PaneHeader: View {
     @ObservedObject var c: PaneController
     let accent: UInt32
+    let address: String
+    let unread: Bool
+    let hints: Bool
+    let arrow: Direction?
+    let width: CGFloat
 
     var body: some View {
         let p = c.shown
         HStack(spacing: 8) {
-            Text("\(c.position + 1)")
-                .font(.system(size: 10, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(c.focused ? Color(hex: Chrome.term) : Color(hex: Chrome.text3))
-                .frame(width: 15, height: 15)
-                .background(RoundedRectangle(cornerRadius: 3).fill(c.focused ? Color(hex: accent) : Color.white.opacity(0.07)))
+            KeyCap(text: address, lit: hints ? .hint : c.focused ? .accent(accent) : .off)
             Text(p?.project ?? c.displayTitle)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Color(hex: c.focused ? Chrome.text : Chrome.text2))
                 .lineLimit(1)
-            if let where_ = location(p) {
-                HStack(spacing: 3) {
-                    Image(systemName: "arrow.triangle.branch").font(.system(size: 9, weight: .medium))
-                    Text(where_).lineLimit(1).truncationMode(.middle)
-                }
-                .font(.system(size: 11))
-                .foregroundStyle(Color(hex: Chrome.text3))
+                .layoutPriority(1)
+            if width > 380, let where_ = location(p) {
+                Text(where_)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color(hex: Chrome.text3))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
-            Spacer(minLength: 6)
-            if let n = c.scrolledBy {
-                Button { c.term.scrollToLive() } label: {
-                    Text("↑ \(n) \(n == 1 ? "line" : "lines")")
+            Spacer(minLength: 0)
+            if let n = c.fresh, width > 420, c.scrolledBy == nil {
+                Button { c.term.toggleMark() } label: {
+                    Text("+\(n) \(n == 1 ? "line" : "lines") ⌘L")
                         .font(.system(size: 11))
                         .monospacedDigit()
                         .foregroundStyle(Color(hex: accent))
+                        .fixedSize()
+                }
+                .buttonStyle(.plain)
+                .help("To where you stopped reading")
+            }
+            if let n = c.scrolledBy {
+                Button { c.term.scrollToLive() } label: {
+                    Text("↑ \(n) \(n == 1 ? "line" : "lines")\(c.term.atMark ? " ⌘L" : "")")
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(Color(hex: accent))
+                        .fixedSize()
                 }
                 .buttonStyle(.plain)
                 .help("Back to the live screen")
             }
-            if let pr = p?.progress, pr.total > 0 {
-                HStack(spacing: 5) {
-                    GeometryReader { g in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.1))
-                            Capsule().fill(Color(hex: accent)).frame(width: g.size.width * min(CGFloat(pr.done) / CGFloat(pr.total), 1))
-                        }
+            if let pr = p?.progress, pr.total > 0, p?.needsYou == false {
+                HStack(spacing: 8) {
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.12))
+                        Capsule().fill(Color(hex: accent)).frame(width: 40 * min(CGFloat(pr.done) / CGFloat(pr.total), 1))
                     }
-                    .frame(width: 44, height: 3)
+                    .frame(width: 40, height: 3)
                     Text("\(pr.done)/\(pr.total)")
-                        .font(.system(size: 10))
+                        .font(.system(size: 11))
                         .monospacedDigit()
                         .foregroundStyle(Color(hex: Chrome.text3))
+                        .fixedSize()
                 }
                 .help(pr.current ?? "")
+                if width > 440, p?.status == .running, let step = pr.current {
+                    Text(step).font(.system(size: 11)).foregroundStyle(Color(hex: Chrome.text2)).lineLimit(1).truncationMode(.tail)
+                }
             }
-            if let p, p.cli != .shell {
-                Text([p.cli.rawValue, p.modelSeen].compactMap { $0 }.joined(separator: " · "))
+            if width > 640, let p, p.cli != .shell {
+                Text(p.modelSeen ?? p.cli.rawValue)
                     .font(.system(size: 11))
                     .foregroundStyle(Color(hex: Chrome.text3))
                     .lineLimit(1)
+                    .fixedSize()
             }
             if let p {
-                let chip = p.chip
-                let color = Color(hex: chip.color ?? accent)
-                HStack(spacing: 4) {
-                    Circle().fill(color).frame(width: 5, height: 5)
-                    Text(chip.label).font(.system(size: 11, weight: .medium)).lineLimit(1)
-                }
-                .foregroundStyle(color)
-                .padding(.horizontal, 6)
-                .frame(height: 17)
-                .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-                .help(p.detail ?? "")
+                let chip = p.chip(unread: unread, accent: accent)
+                Text(chip.label)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color(hex: chip.ink))
+                    .fixedSize()
+                    .padding(.horizontal, 7)
+                    .frame(height: 17)
+                    .background(chip.fill, in: RoundedRectangle(cornerRadius: 4))
+                    .help(p.detail ?? "")
             }
+            if let arrow { KeyCap(text: arrow.arrow, lit: .hint) }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 26)
+        .padding(.horizontal, 9)
+        .frame(height: Chrome.headerHeight)
         .background(Color(hex: c.focused ? Chrome.headerFocus : Chrome.header), ignoresSafeAreaEdges: [])
-        .overlay(alignment: .bottom) { Hairline(vertical: false) }
+        .overlay(alignment: .bottom) { Hairline() }
         .contentShape(Rectangle())
     }
 
@@ -450,6 +410,6 @@ struct FindBar: View {
         .padding(.horizontal, 10)
         .frame(height: 30)
         .background(Color(hex: Chrome.headerFocus), ignoresSafeAreaEdges: [])
-        .overlay(alignment: .bottom) { Hairline(vertical: false) }
+        .overlay(alignment: .bottom) { Hairline() }
     }
 }

@@ -20,7 +20,13 @@ struct KeyField: NSViewRepresentable {
         f.placeholderString = placeholder
         f.stringValue = text
         f.delegate = context.coordinator
-        f.bezelStyle = .roundedBezel
+        if search {
+            f.bezelStyle = .roundedBezel
+        } else {
+            f.isBordered = false
+            f.drawsBackground = false
+            f.focusRingType = .none
+        }
         f.lineBreakMode = .byTruncatingHead
         f.cell?.sendsActionOnEndEditing = false
         (f.cell as? NSSearchFieldCell)?.sendsSearchStringImmediately = true

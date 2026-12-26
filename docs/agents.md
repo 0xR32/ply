@@ -538,10 +538,12 @@ Transitions not in the table are ignored and counted.
 - The pane's task publishes the machine's state when it adopts the process; the
   keep-awake assertion follows `running` panes.
 
-**Presentation** (`Pane.chip`, `needsYou` and `tabDot` in
-`macos/Sources/PlyUI/Theme.swift` and `Models.swift`): "Your turn" is `idle`; "Done" is `idle` with every
-plan item complete; "Needs you" is `waiting_permission` or `waiting_input`,
-which ⌘J cycles through across tabs; `exited` shows its code; a shell pane shows
+**Presentation** (`Pane.chip` in `macos/Sources/PlyUI/Theme.swift`, `needsYou`
+in PlyKit's `Models.swift`, `CellState` in its `Folders.swift`): "Your turn" is
+`idle`; "Finished" is `idle` after a turn that ended while the pane was not
+focused in the key window, until it is focused; "Needs you" is
+`waiting_permission` or `waiting_input`. ⌘J goes through the panes that need you,
+then the finished ones; `exited` shows its code; a shell pane shows
 the shell's name while it runs.
 
 ## The version check
@@ -714,10 +716,11 @@ move nothing.
 
 ## Switching the Claude account
 
-The top bar names the account Claude Code is signed in to: its email, its plan
-and its organization, or `personal` for a personal plan (`someone@example.com ·
-Team · Example Team`, `someone@example.com · Max · personal`). Clicking it, or
-⌘⇧A, opens the palette on the account rows: "Switch Claude account to …" and
+The tooltip of the top bar's account button names the account Claude Code is
+signed in to: its email, its plan and its organization, or `personal` for a
+personal plan (`someone@example.com · Team · Example Team`,
+`someone@example.com · Max · personal`). Clicking the button, or ⌘⇧A, opens the
+account menu: "Switch Claude account to …" and
 "Sign in to another Claude account" move Claude Code to another claude.ai
 account and every Claude pane with it (`account.switch`,
 `crates/daemon/src/accounts.rs`). An account is what
@@ -758,8 +761,8 @@ recently signed in to first, and never a credential.
    Codex and shell panes are untouched.
 
 `account.changed` reports the outcome and the number of panes that restart;
-the app says it in the top bar for 5 s and its account chip shows the new
-account. One switch runs at a time: while one is open the chip says "Signing in
+the app says it in the top bar for 5 s and the account button's tooltip names the
+new account. One switch runs at a time: while one is open the button says "Signing in
 to Claude…", and ⌘⇧A offers "Go to the Claude sign-in", which goes to the
 sign-in tab. The switch is held
 in memory, so after a plyd restart the sign-in tab comes back as a fresh shell

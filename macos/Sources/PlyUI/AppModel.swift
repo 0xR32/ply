@@ -2,11 +2,6 @@ import AppKit
 import Combine
 import PlyKit
 
-enum NewPaneTarget: Identifiable {
-    case pane, tab
-    var id: Self { self }
-}
-
 struct Loaded {
     var settings: Settings
     var workspaceId: UInt64
@@ -18,6 +13,17 @@ struct Loaded {
     var zoomed: [Bool]
     var activeTab: Int
     var panes: [PaneID: Pane]
+}
+
+/// A tab's panes on screen: the current tab's, or those of a tab just left while they slide away.
+struct Stage: Identifiable {
+    let id: UInt64
+    var controllers: [PaneController]
+    var zoomed: Int?
+    /// Where the panes slide in from; nil when they just appear.
+    var entry: CGSize?
+    /// Where the panes go; nil for the current tab.
+    var exit: CGSize?
 }
 
 /// The window's state: tabs, panes, focus and the new-pane sheet, kept in step with plyd over C1.
@@ -39,19 +45,69 @@ public final class AppModel: ObservableObject {
     @Published var active = 0
     @Published var focused = 0
     @Published var controllers: [PaneController] = []
-    @Published var sheet: NewPaneTarget?
-    private(set) var form = NewPaneForm(start: NSHomeDirectory())
-    @Published var hoverTab: Int?
+    /// The new-pane form, in the place the pane will have.
+    @Published var form: NewPaneForm?
+    /// The first prompt of a form left without starting or cancelling it.
+    var unsent = ""
+    /// Every pane is shown at once.
+    @Published var overview = false
+    /// The question answered without leaving the pane.
+    @Published var card: Card?
+    /// Panes closed on screen that can still come back, the newest last.
+    @Published var closings: [Closing] = []
+    /// Panes whose close is on its way to plyd.
+    var closed: Set<PaneID> = []
+    @Published var round = Round()
+    /// When each pane came to its status, in Unix seconds.
+    var since: [PaneID: UInt64] = [:]
+    /// When each pane last came to need the user, to tell a key meant for it from one meant for what stood there before.
+    var askedAt: [PaneID: Date] = [:]
+    /// The question of each pane folded away or answered, by its count in `asked`.
+    var settled: [PaneID: Int] = [:]
+    /// When another screen came up last, and whether a card is about to show.
+    var moved = Date.distantPast
+    var raising = false
+    /// What each pane showed when the user stopped reading it.
+    var marks: [PaneID: Mark] = [:]
+    /// Panes read without being on screen.
+    var peeks: [PaneID: DataConnection] = [:]
+    var previews: [PaneID: TerminalView] = [:]
+    @Published var titles: [PaneID: String] = [:]
+    /// Where the asking panes' cells are in the bar, for the card to come out of.
+    var cellAt: [PaneID: CGFloat] = [:]
+    /// The room for a screen of panes, as last laid out.
+    var gridSize = CGSize.zero
+    private weak var reader: PaneController?
+    /// Panes whose turn ended while the user was elsewhere, until they are focused.
+    @Published private(set) var unread: Set<PaneID> = []
+    /// How often each pane came to need the user; the bar's cell pulses when it grows.
+    @Published var asked: [PaneID: Int] = [:]
+    /// ⌘ is held down, so every place shows its key.
+    @Published private(set) var hints = false
+    /// The folder whose pane the next digit picks.
+    @Published private(set) var pending: Int?
+    @Published private var leaving: [Stage] = []
+    /// The window has the keyboard, so the focused pane is being read.
+    var watching = false { didSet { settleReading() } }
     @Published var notice: String?
     @Published var accounts: ClaudeAccounts?
     @Published var codex: CodexAccounts?
     @Published var recents: [(String, UInt64)] = []
     @Published var repos: [String]?
-    private var pendingFocus: PaneID?
+    var pendingFocus: PaneID?
     private var turnStarted: [PaneID: UInt64] = [:]
     private var saveWork: DispatchWorkItem?
     private var noticeWork: DispatchWorkItem?
     private var scanning = false
+    private var shownTab: UInt64?
+    private var entry: CGSize?
+    /// Each tab's folder, kept from when it was first known, so that an agent's `cd` moves nothing in the bar.
+    private(set) var homes: [UInt64: String] = [:]
+    /// The tab last shown of each folder.
+    private var lastScreen: [String: UInt64] = [:]
+    private var hintWork: DispatchWorkItem?
+    private var pendingWork: DispatchWorkItem?
+    private var leavingWork: DispatchWorkItem?
 
     public init(control: ControlClient, fontSize: Float) {
         self.control = control
@@ -64,6 +120,22 @@ public final class AppModel: ObservableObject {
     var zoomed: Bool { tabZoomed.indices.contains(active) && tabZoomed[active] }
     var focusedController: PaneController? { controllers.indices.contains(focused) ? controllers[focused] : nil }
     var allPanes: [Pane] { tabs.flatMap { $0 }.compactMap { infos[$0] } }
+    var bar: [Folder] { folders(tabs: tabs, homes: tabIds.map { homes[$0] }, infos: infos) }
+    var stages: [Stage] {
+        guard let id = shownTab, !controllers.isEmpty else { return leaving }
+        return leaving + [Stage(id: id, controllers: controllers, zoomed: zoomed ? focused : nil, entry: entry)]
+    }
+
+    func cell(_ id: PaneID) -> CellState {
+        infos[id].map { CellState($0, unread: unread.contains(id)) } ?? .ended
+    }
+
+    /// "3.2 ledger · fx-audit, Finished", for tooltips, menus and VoiceOver.
+    func describe(_ id: PaneID) -> String {
+        guard let p = infos[id] else { return "" }
+        let name = [p.project, p.branch].compactMap { $0 }.joined(separator: " · ")
+        return "\(bar.address(of: id)?.text ?? "") \(name.isEmpty ? p.title : name), \(p.chip(unread: unread.contains(id), accent: accentHex).label)"
+    }
 
     // MARK: plyd
 
@@ -144,20 +216,32 @@ public final class AppModel: ObservableObject {
         tabs = l.tabs
         tabFocus = l.focus
         tabZoomed = l.zoomed
+        let before = infos
         infos = l.panes
+        for (id, p) in infos { if let was = before[id]?.status { note(p, was: was, at: UInt64(Date().timeIntervalSince1970)) } }
+        unread.formIntersection(infos.keys)
+        closed.formIntersection(infos.keys)
+        closings.removeAll { infos[$0.id] == nil }
+        let hidden = closed.union(closings.map(\.id))
+        tabs = tabs.map { $0.filter { !hidden.contains($0) } }
+        homes = homes.filter { tabIds.contains($0.key) }
+        settleTabs()
+        if let id = pendingFocus, infos[id] != nil { dropForm() }
         if !loadedOnce {
             loadedOnce = true
             showTab(l.activeTab)
         } else if let i = tabs.firstIndex(of: shown), !shown.isEmpty {
             active = i
+            shownTab = tabIds[i]
             for (pos, c) in controllers.enumerated() {
                 c.position = pos
                 c.info = infos[c.paneId]
             }
         } else {
-            showTab(min(active, max(tabs.count - 1, 0)))
+            showTab(shownTab.flatMap { tabIds.firstIndex(of: $0) } ?? min(active, max(tabs.count - 1, 0)))
         }
         if let id = pendingFocus { focusPane(id) }
+        settleCard()
     }
 
     func onEvent(_ e: Event) {
@@ -169,6 +253,9 @@ public final class AppModel: ObservableObject {
         case .paneRemoved(let pid):
             Drops.release(paneId: pid, before: UInt64.max)
             turnStarted[pid] = nil
+            since[pid] = nil
+            marks[pid] = nil
+            round.forget(pid)
             reload()
             return
         case let .codexChanged(ev, account):
@@ -195,8 +282,8 @@ public final class AppModel: ObservableObject {
             loadAccounts()
             return
         case .paneStatus(let s):
-            let wasRunning = infos[s.paneId]?.status == .running
-            if s.status == .running && !wasRunning {
+            let was = infos[s.paneId]?.status
+            if s.status == .running && was != .running {
                 if let last = turnStarted.updateValue(Drops.stamp(), forKey: s.paneId) {
                     Drops.release(paneId: s.paneId, before: last)
                 }
@@ -204,6 +291,8 @@ public final class AppModel: ObservableObject {
             infos[s.paneId]?.status = s.status
             infos[s.paneId]?.detail = s.detail
             infos[s.paneId]?.exitCode = s.exitCode
+            if let was, let p = infos[s.paneId] { note(p, was: was, at: s.at) }
+            settleCard()
             id = s.paneId
         case let .paneProgress(pid, progress):
             infos[pid]?.progress = progress
@@ -215,11 +304,40 @@ public final class AppModel: ObservableObject {
             infos[m.paneId]?.project = m.project
             infos[m.paneId]?.gitWorktree = m.gitWorktree
             infos[m.paneId]?.worktreeSeen = m.worktree ?? infos[m.paneId]?.worktreeSeen
+            settleTabs()
             id = m.paneId
         default:
             return
         }
         for c in controllers where c.paneId == id { c.info = infos[id] }
+    }
+
+    private func settleTabs() {
+        for (i, id) in tabIds.enumerated() where homes[id] == nil { homes[id] = home(of: tabs[i], name: tabNames[i], infos: infos) }
+    }
+
+    private func note(_ p: Pane, was: PaneStatus, at: UInt64) {
+        if p.status != was { since[p.id] = at }
+        let reading = watching && focusedController?.paneId == p.id
+        if turnEnded(p.cli, from: was, to: p.status), !reading {
+            unread.insert(p.id)
+        } else if p.status != .idle {
+            unread.remove(p.id)
+        }
+        if p.needsYou, was != .waitingPermission, was != .waitingInput {
+            asked[p.id, default: 0] += 1
+            askedAt[p.id] = Date()
+        }
+    }
+
+    /// Notes which pane the user reads now: it is no longer unread, and the one they left gets its mark.
+    private func settleReading() {
+        let now = watching ? focusedController : nil
+        if let id = now?.paneId, unread.contains(id) { unread.remove(id) }
+        guard now !== reader else { return }
+        reader?.stoppedReading()
+        reader = now
+        now?.startedReading()
     }
 
     func loadAccounts() {
@@ -246,19 +364,107 @@ public final class AppModel: ObservableObject {
 
     // MARK: tabs and focus
 
+    /// Shows a tab; the panes slide in from the side it lies on while the old ones slide out, and the keyboard moves at once.
     func showTab(_ idx: Int) {
         let ids = tabs.indices.contains(idx) ? tabs[idx] : []
-        var old = Dictionary(controllers.map { ($0.paneId, $0) }, uniquingKeysWith: { a, _ in a })
-        active = idx
-        controllers = ids.enumerated().map { pos, id in
-            let c = old.removeValue(forKey: id) ?? PaneController(paneId: id, model: self)
+        let tab = tabIds.indices.contains(idx) ? tabIds[idx] : nil
+        let bar = self.bar
+        let side = shownTab.flatMap { tabIds.firstIndex(of: $0) }.flatMap { bar.side(from: $0, to: idx) }
+        let held = Dictionary((controllers + leaving.flatMap(\.controllers)).map { ($0.paneId, $0) }, uniquingKeysWith: { a, _ in a })
+        let next = ids.enumerated().map { pos, id in
+            let c = held[id] ?? PaneController(paneId: id, model: self, conn: peeks.removeValue(forKey: id))
             c.position = pos
             c.info = infos[id]
             return c
         }
-        for gone in old.values { gone.detach() }
+        leaving.removeAll { $0.id == tab }
+        if let side, let old = shownTab, !controllers.isEmpty {
+            for c in controllers { c.setFocused(false) }
+            leaving.append(Stage(id: old, controllers: controllers, zoomed: zoomed ? focused : nil, exit: side.offset(-1)))
+        }
+        entry = side?.offset(1)
+        active = idx
+        if shownTab != tab { moved = Date() }
+        shownTab = tab
+        controllers = next
+        let kept = Set(ids + leaving.flatMap { $0.controllers.map(\.paneId) })
+        for (id, c) in held where !kept.contains(id) { c.detach() }
+        if let tab, let f = bar.index(ofTab: idx) { lastScreen[bar[f].name] = tab }
+        if !leaving.isEmpty { dropLeavingSoon() }
         let f = tabFocus.indices.contains(idx) ? tabFocus[idx] : 0
+        hideOverview()
         setFocus(min(f, max(controllers.count - 1, 0)))
+    }
+
+    private func dropLeavingSoon() {
+        leavingWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let old = self.leaving.flatMap(\.controllers)
+                self.leaving = []
+                for c in old { c.detach() }
+            }
+        }
+        leavingWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Motion.slide + 0.15, execute: work)
+    }
+
+    /// Shows folder `i` at the screen last used there.
+    func goFolder(_ i: Int) {
+        let bar = self.bar
+        guard bar.indices.contains(i) else { return }
+        leaveForm()
+        round.leave()
+        let last = lastScreen[bar[i].name].flatMap { tabIds.firstIndex(of: $0) }
+        let tab = last.flatMap { bar[i].screens.contains($0) ? $0 : nil } ?? bar[i].screens[0]
+        if tab != active { showTab(tab) } else { hideOverview() }
+    }
+
+    /// ⌘ with a digit: the folder, then with ⌘ still down the pane in it. The overview takes the digits without ⌘ and stays until it knows the pane; the form takes them for its folders.
+    func digit(_ n: Int, chord: Bool) {
+        if let form { return form.pick(n - 1) }
+        let bar = self.bar
+        if let f = pending {
+            setPending(nil)
+            if bar.indices.contains(f), bar[f].ids.indices.contains(n - 1) { focusPane(bar[f].ids[n - 1]) }
+            return
+        }
+        guard bar.indices.contains(n - 1) else { return }
+        if overview {
+            if bar[n - 1].ids.count == 1 { goFolder(n - 1) } else { setPending(n - 1) { $0.goFolder(n - 1) } }
+            return
+        }
+        goFolder(n - 1)
+        if chord, bar[n - 1].ids.count > 1 { setPending(n - 1) }
+    }
+
+    func setPending(_ f: Int?, then: @escaping @MainActor (AppModel) -> Void = { _ in }) {
+        pendingWork?.cancel()
+        if pending != f { pending = f }
+        guard f != nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.pending = nil
+                then(self)
+            }
+        }
+        pendingWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: work)
+    }
+
+    /// ⌘ went down or up; the keys show only once it is held, so that quick chords do not flash them.
+    func command(_ down: Bool) {
+        hintWork?.cancel()
+        guard down else {
+            if hints { hints = false }
+            if !overview { setPending(nil) }
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.hints = true } }
+        hintWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
     func setFocus(_ idx: Int) {
@@ -266,21 +472,27 @@ public final class AppModel: ObservableObject {
         if tabFocus.indices.contains(active) { tabFocus[active] = idx }
         saveLayoutSoon()
         for (i, c) in controllers.enumerated() { c.setFocused(i == idx) }
+        settleReading()
+        settleCard()
     }
 
-    func focusPane(_ id: PaneID) {
+    /// Goes to a pane; by hand it ends a round of ⌘J.
+    func focusPane(_ id: PaneID, byHand: Bool = true) {
+        leaveForm()
+        if byHand { round.leave() }
         guard let t = tabs.firstIndex(where: { $0.contains(id) }), let i = tabs[t].firstIndex(of: id) else {
             pendingFocus = id
             return
         }
         pendingFocus = nil
-        if t != active || controllers.count != tabs[t].count { showTab(t) }
+        if t != active || controllers.count != tabs[t].count { showTab(t) } else { hideOverview() }
         setFocus(i)
     }
 
     func stepTab(_ by: Int) {
-        let n = tabs.count
-        if n > 0 { showTab(((active + by) % n + n) % n) }
+        let bar = self.bar
+        guard let f = bar.index(ofTab: active) else { return }
+        goFolder(((f + by) % bar.count + bar.count) % bar.count)
     }
 
     func stepPane(_ by: Int) {
@@ -288,38 +500,20 @@ public final class AppModel: ObservableObject {
         if n > 0 { setFocus(((focused + by) % n + n) % n) }
     }
 
-    /// Ruling R58: columns move left and right only; the four quadrants within the row and the column; no wrap.
-    func movePane(_ dir: String) {
-        let i = focused, n = controllers.count
-        let next: Int? = switch (n, dir) {
-        case (4, "left") where i % 2 == 1: i - 1
-        case (4, "right") where i % 2 == 0: i + 1
-        case (4, "up") where i >= 2: i - 2
-        case (4, "down") where i < 2: i + 2
-        case (2...3, "left") where i > 0: i - 1
-        case (2...3, "right") where i + 1 < n: i + 1
-        default: nil
-        }
-        if let next { setFocus(next) }
-    }
-
-    func nextWaiting() {
-        let order = tabs.enumerated().flatMap { t, ids in ids.indices.map { (t, $0) } }
-        guard !order.isEmpty else { return }
-        let here = order.firstIndex { $0 == (active, focused) } ?? 0
-        for k in 1...order.count {
-            let (t, i) = order[(here + k) % order.count]
-            if infos[tabs[t][i]]?.needsYou == true {
-                if t != active { showTab(t) }
-                setFocus(i)
-                return
-            }
+    /// To the pane beside, else up or down to the folder's next screen.
+    func movePane(_ dir: Direction) {
+        if let next = neighbour(of: focused, count: controllers.count, dir, grown: zoomed) {
+            setFocus(next)
+        } else if let tab = bar.screen(dir, of: active) {
+            showTab(tab)
         }
     }
 
     func toggleZoom() {
-        if tabZoomed.indices.contains(active) { tabZoomed[active].toggle() }
+        guard controllers.count > 1, tabZoomed.indices.contains(active) else { return }
+        tabZoomed[active].toggle()
         saveLayoutSoon()
+        settleCard()
     }
 
     func setFont(_ size: CGFloat) {
@@ -354,84 +548,7 @@ public final class AppModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
 
-    // MARK: sheets
-
-    func closeSheet() {
-        sheet = nil
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { self?.focusedController?.takeKeyboard() }
-        }
-    }
-
-    func openNewPane(_ target: NewPaneTarget) {
-        if target == .pane, controllers.count >= maxPanesPerTab {
-            show(notice: "This tab has 4 panes — ⌘T opens a new tab")
-            return
-        }
-        loadRecents()
-        scanReposOnce()
-        form = NewPaneForm(start: startDir)
-        sheet = controllers.isEmpty ? .tab : target
-    }
-
-    func closeFocused() {
-        guard let c = focusedController else { return }
-        let status = infos[c.paneId]?.status
-        if status == .exited || status == .lost {
-            closePane(c.paneId, kill: false)
-            return
-        }
-        guard let window = c.term.window else { return }
-        let p = infos[c.paneId]
-        let cli = p.map { cliName($0.cli) } ?? "It"
-        let a = NSAlert()
-        a.messageText = "Close pane \(focused + 1) · \(p?.project ?? p.map { cliName($0.cli) } ?? "pane \(c.paneId)")?"
-        a.informativeText = "\(cli) is still running in \(p.map { Directories.tilde($0.cwd) } ?? "its directory"). Closing stops it."
-        a.addButton(withTitle: "Close and Stop").hasDestructiveAction = true
-        a.addButton(withTitle: "Cancel")
-        let id = c.paneId
-        a.beginSheetModal(for: window) { [weak self] r in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if r == .alertFirstButtonReturn, self.infos[id] != nil { self.closePane(id, kill: true) }
-                self.focusedController?.takeKeyboard()
-            }
-        }
-    }
-
-    func closePane(_ id: PaneID, kill: Bool) {
-        call(.paneClose(paneId: id, kill: kill)) { [weak self] r in
-            if case .failure(let e) = r {
-                Log.warn("pane.close failed for pane \(id): \(e)")
-                self?.show(notice: "Closing the pane failed: \(e)")
-            }
-        }
-    }
-
-    /// The folder a new pane starts in: the focused pane's, else the workspace's, else home.
-    var startDir: String {
-        if let c = focusedController, let cwd = infos[c.paneId]?.cwd, cwd.hasPrefix("/") { return cwd }
-        if !workspacePath.isEmpty { return workspacePath }
-        return NSHomeDirectory()
-    }
-
-    func createPane(target: NewPaneTarget, cli: Cli, cwd: String, worktree: String?, prompt: String?, done: @escaping @MainActor (String?) -> Void) {
-        guard let ws = workspaceId else { return done("plyd is not loaded yet") }
-        let tab: UInt64? = target == .pane && tabIds.indices.contains(active) ? tabIds[active] : nil
-        let call = Call.paneCreate(workspaceId: ws, tabId: tab, cli: cli, cwd: cwd, worktree: worktree.map { WorktreeOption(name: $0) }, prompt: prompt)
-        let control = control
-        background({ try control.request(call, as: Pane.self) }) { [weak self] r in
-            switch r {
-            case .success(let p):
-                done(nil)
-                self?.pendingFocus = p.id
-                self?.closeSheet()
-                self?.reload()
-            case .failure(let e):
-                done("\(e)")
-            }
-        }
-    }
+    // MARK: the new-pane form's folders
 
     func loadRecents() {
         guard let ws = workspaceId else { return }
@@ -450,6 +567,7 @@ public final class AppModel: ObservableObject {
                 if out.count >= 50 { break }
             }
             self?.recents = out
+            self?.form?.offer(self?.offered ?? [])
         }
     }
 
@@ -519,5 +637,18 @@ func codexWho(_ a: CodexAccount?) -> String {
     case let (e?, nil): return e
     case let (nil, p?): return codexPlan(p)
     default: return "ChatGPT"
+    }
+}
+
+private extension Direction {
+    /// A slide's length toward this side, or away from it with a negative sign.
+    func offset(_ sign: CGFloat) -> CGSize {
+        let d = Motion.reduced ? 0 : Motion.distance * sign
+        return switch self {
+        case .left: CGSize(width: -d, height: 0)
+        case .right: CGSize(width: d, height: 0)
+        case .up: CGSize(width: 0, height: -d)
+        case .down: CGSize(width: 0, height: d)
+        }
     }
 }

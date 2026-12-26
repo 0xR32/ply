@@ -51,6 +51,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         window.setFrameAutosaveName("ply.main")
         NSApp.mainMenu = menuBar()
+        NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
+            MainActor.assumeIsolated {
+                if let self, self.window.isKeyWindow { self.model.command(e.modifierFlags.contains(.command)) }
+            }
+            return e
+        }
         if ProcessInfo.processInfo.environment["PLY_WINDOW_FOCUS"] == "0" {
             window.orderFront(nil)
         } else {
@@ -63,8 +69,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
 
-    func windowDidBecomeKey(_ n: Notification) { model?.focusedController?.term.needsDisplay = true }
-    func windowDidResignKey(_ n: Notification) { model?.focusedController?.term.needsDisplay = true }
+    /// A pane closed a moment ago is closed for good when the app goes.
+    func applicationWillTerminate(_ n: Notification) { model?.closeNow() }
+
+    func windowDidBecomeKey(_ n: Notification) {
+        model?.watching = true
+        model?.focusedController?.term.needsDisplay = true
+    }
+
+    func windowDidResignKey(_ n: Notification) {
+        model?.watching = false
+        model?.command(false)
+        model?.focusedController?.term.needsDisplay = true
+    }
 
     /// In full screen the empty toolbar slides down with the menu bar instead of taking a strip of the screen.
     func window(_ w: NSWindow, willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions = []) -> NSApplication.PresentationOptions {
@@ -73,42 +90,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: commands
 
-    @objc func newPane(_ s: Any?) { model.openNewPane(.pane) }
-    @objc func newTab(_ s: Any?) { model.openNewPane(.tab) }
+    @objc func newPane(_ s: Any?) { model.openForm(.here) }
+    @objc func newTab(_ s: Any?) { model.openForm(.screen) }
     @objc func closePane(_ s: Any?) { model.closeFocused() }
     @objc func find(_ s: Any?) { model.focusedController?.openFind() }
-    @objc func toggleZoom(_ s: Any?) { model.toggleZoom() }
+    @objc func toggleZoom(_ s: Any?) { if model.form == nil { model.toggleZoom() } else { model.startForm() } }
+    @objc func showAll(_ s: Any?) { model.toggleOverview() }
+    @objc func answerYes(_ s: Any?) { model.answer(true) }
+    @objc func answerNo(_ s: Any?) { model.answer(false) }
+    @objc func whereYouLeft(_ s: Any?) { model.toggleMark() }
+    /// Typing is undone where text is typed; elsewhere the last closed pane comes back.
+    @objc func undoClose(_ s: Any?) {
+        if let editor { editor.undoManager?.undo() } else { model.undoClose() }
+    }
+
+    private var editor: NSTextView? { window.firstResponder as? NSTextView }
     @objc func bigger(_ s: Any?) { model.setFont(model.metrics.fontSize + 1) }
     @objc func smaller(_ s: Any?) { model.setFont(model.metrics.fontSize - 1) }
     @objc func actualSize(_ s: Any?) { model.setFont(12.5) }
     @objc func nextWaiting(_ s: Any?) { model.nextWaiting() }
     @objc func previousPane(_ s: Any?) { model.stepPane(-1) }
     @objc func nextPane(_ s: Any?) { model.stepPane(1) }
-    @objc func paneLeft(_ s: Any?) { model.movePane("left") }
-    @objc func paneRight(_ s: Any?) { model.movePane("right") }
-    @objc func paneUp(_ s: Any?) { model.movePane("up") }
-    @objc func paneDown(_ s: Any?) { model.movePane("down") }
+    @objc func paneLeft(_ s: Any?) { model.movePane(.left) }
+    @objc func paneRight(_ s: Any?) { model.movePane(.right) }
+    @objc func paneUp(_ s: Any?) { model.movePane(.up) }
+    @objc func paneDown(_ s: Any?) { model.movePane(.down) }
     @objc func previousTab(_ s: Any?) { model.stepTab(-1) }
     @objc func nextTab(_ s: Any?) { model.stepTab(1) }
     @objc func accounts(_ s: Any?) { AccountMenu.show(model) }
-    @objc func showTab(_ s: NSMenuItem) { if s.tag < model.tabs.count { model.showTab(s.tag) } }
+    @objc func showTab(_ s: NSMenuItem) {
+        let key = NSApp.currentEvent.flatMap { $0.type == .keyDown ? $0 : nil }
+        if key?.isARepeat != true { model.digit(s.tag, chord: key != nil) }
+    }
 
     private static let plyActions: Set<Selector> = [
         #selector(newPane(_:)), #selector(newTab(_:)), #selector(closePane(_:)), #selector(find(_:)),
         #selector(toggleZoom(_:)), #selector(bigger(_:)), #selector(smaller(_:)), #selector(actualSize(_:)),
         #selector(nextWaiting(_:)), #selector(previousPane(_:)), #selector(nextPane(_:)), #selector(paneLeft(_:)),
         #selector(paneRight(_:)), #selector(paneUp(_:)), #selector(paneDown(_:)), #selector(previousTab(_:)),
-        #selector(nextTab(_:)), #selector(accounts(_:)), #selector(showTab(_:)),
+        #selector(nextTab(_:)), #selector(accounts(_:)), #selector(showTab(_:)), #selector(showAll(_:)), #selector(answerYes(_:)),
+        #selector(answerNo(_:)), #selector(whereYouLeft(_:)), #selector(undoClose(_:)),
+    ]
+    /// What the form acts on while it is open: its folders, its start and its text.
+    private static let formActions: Set<Selector> = [#selector(showTab(_:)), #selector(toggleZoom(_:)), #selector(undoClose(_:)), #selector(newPane(_:))]
+    /// What needs a pane in view.
+    private static let paneActions: Set<Selector> = [
+        #selector(closePane(_:)), #selector(find(_:)), #selector(toggleZoom(_:)), #selector(previousPane(_:)), #selector(nextPane(_:)), #selector(paneLeft(_:)),
+        #selector(paneRight(_:)), #selector(paneUp(_:)), #selector(paneDown(_:)), #selector(answerYes(_:)), #selector(answerNo(_:)), #selector(whereYouLeft(_:)),
     ]
 
-    /// The window's chords do nothing while a sheet is open, as an open form takes every key.
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard let a = item.action, Self.plyActions.contains(a) else { return true }
-        guard model != nil, model.sheet == nil, window.attachedSheet == nil else { return false }
-        if a == #selector(showTab(_:)) { return item.tag < model.tabs.count }
-        if a == #selector(closePane(_:)) || a == #selector(find(_:)) || a == #selector(toggleZoom(_:)) {
-            return model.focusedController != nil
+        guard model != nil, window.attachedSheet == nil else { return false }
+        if a == #selector(undoClose(_:)) {
+            item.title = editor == nil && !model.closings.isEmpty ? "Undo Close Pane" : "Undo"
+            return editor?.undoManager?.canUndo ?? !model.closings.isEmpty
         }
+        if let form = model.form {
+            return Self.formActions.contains(a) && (a != #selector(showTab(_:)) || item.tag <= form.places.count)
+        }
+        if a == #selector(showTab(_:)) { return item.tag <= model.bar.count || model.pending != nil }
+        if a == #selector(whereYouLeft(_:)) { return !model.overview && model.focusedController?.term.mark != nil }
+        if Self.paneActions.contains(a) { return !model.overview && model.focusedController != nil }
         return true
     }
 
@@ -147,10 +190,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item("New Pane", #selector(newPane(_:)), "n", target: me),
             item("New Tab", #selector(newTab(_:)), "t", target: me),
             .separator(),
-            item("Close Pane…", #selector(closePane(_:)), "w", [.command, .shift], target: me),
+            item("Close Pane", #selector(closePane(_:)), "w", [.command, .shift], target: me),
             item("Close Window", #selector(NSWindow.performClose(_:)), "w"),
         ]))
         bar.addItem(menu("Edit", [
+            item("Undo", #selector(undoClose(_:)), "z", target: me),
+            .separator(),
             item("Copy", #selector(NSText.copy(_:)), "c"),
             item("Paste", #selector(NSText.paste(_:)), "v"),
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
@@ -158,7 +203,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item("Find…", #selector(find(_:)), "f", target: me),
         ]))
         bar.addItem(menu("View", [
-            item("Zoom Pane", #selector(toggleZoom(_:)), "\r", target: me),
+            item("Show All Panes", #selector(showAll(_:)), "e", target: me),
+            item("Bigger Pane", #selector(toggleZoom(_:)), "\r", target: me),
             .separator(),
             item("Bigger Text", #selector(bigger(_:)), "=", target: me),
             item("Smaller Text", #selector(smaller(_:)), "-", target: me),
@@ -166,13 +212,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             .separator(),
             item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ]))
-        let tabs = (1...9).map { n in
-            let i = item("Tab \(n)", #selector(showTab(_:)), "\(n)", target: me)
-            i.tag = n - 1
+        let folders = (1...9).map { n in
+            let i = item("Folder \(n)", #selector(showTab(_:)), "\(n)", target: me)
+            i.tag = n
             return i
         }
         bar.addItem(menu("Pane", [
             item("Next Pane Needing You", #selector(nextWaiting(_:)), "j", target: me),
+            item("Answer Yes", #selector(answerYes(_:)), "y", target: me),
+            item("Answer No", #selector(answerNo(_:)), ".", target: me),
+            item("Where You Stopped Reading", #selector(whereYouLeft(_:)), "l", target: me),
             .separator(),
             item("Previous Pane", #selector(previousPane(_:)), "[", target: me),
             item("Next Pane", #selector(nextPane(_:)), "]", target: me),
@@ -181,9 +230,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item("Pane Above", #selector(paneUp(_:)), arrow(NSUpArrowFunctionKey), target: me),
             item("Pane Below", #selector(paneDown(_:)), arrow(NSDownArrowFunctionKey), target: me),
             .separator(),
-            item("Previous Tab", #selector(previousTab(_:)), "{", target: me),
-            item("Next Tab", #selector(nextTab(_:)), "}", target: me),
-        ] + [.separator()] + tabs + [
+            item("Previous Folder", #selector(previousTab(_:)), "{", target: me),
+            item("Next Folder", #selector(nextTab(_:)), "}", target: me),
+        ] + [.separator()] + folders + [
             .separator(),
             item("Accounts…", #selector(accounts(_:)), "a", [.command, .shift], target: me),
         ]))

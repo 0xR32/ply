@@ -23,6 +23,24 @@ enum Chrome {
     static let paneBorder: CGFloat = 2
     static let paneRadius: CGFloat = 8
     static let gutter: CGFloat = 6
+    static let headerHeight: CGFloat = 26
+    /// The width of a pane beside a grown one.
+    static let sliver: CGFloat = 52
+    static let cardEdge: CGFloat = 12
+    /// The cells one folder may take in the bar before its read panes fold into "+N".
+    static let barCells = 8
+}
+
+/// How things move: keys land at once, and the picture follows within 200 ms.
+enum Motion {
+    static let distance: CGFloat = 36
+    static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    static var slide: Double { reduced ? 0.08 : 0.14 }
+    static var card: Double { reduced ? 0.08 : 0.18 }
+    static var overview: Double { reduced ? 0.08 : 0.2 }
+    static var leave: Double { reduced ? 0.08 : 0.16 }
+    static var curve: CAMediaTimingFunction { reduced ? CAMediaTimingFunction(name: .linear) : CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1) }
 }
 
 extension Color {
@@ -124,16 +142,19 @@ final class TermFonts {
 }
 
 extension Pane {
-    /// The header's status: its words and colour; nil colour means the accent.
-    var chip: (label: String, color: UInt32?) {
-        switch status {
-        case .starting: ("Starting", Chrome.text2)
-        case .running where cli != .shell: ("Running", nil)
-        case .waitingPermission, .waitingInput: ("Needs you", Chrome.amber)
-        case .idle where planDone: ("Done", Chrome.mint)
-        case .exited: (exitCode ?? 0) == 0 ? ("Exited 0", Chrome.text3) : ("Exited \(exitCode ?? 0)", Chrome.red)
-        case .lost: ("Lost", Chrome.text2)
-        default: cli == .shell ? (shellName, Chrome.text3) : ("Your turn", Chrome.text2)
+    /// The header's status: its words, their colour and what they sit on.
+    func chip(unread: Bool, accent: UInt32) -> (label: String, ink: UInt32, fill: Color) {
+        let grey = Color.white.opacity(0.06)
+        return switch status {
+        case .starting: ("Starting", Chrome.text2, grey)
+        case .waitingPermission, .waitingInput: ("Needs you", Chrome.amber, Color(hex: Chrome.amber, 0.15))
+        case .exited where (exitCode ?? 0) == 0: ("Exited 0", Chrome.text2, grey)
+        case .exited: ("Exited \(exitCode ?? 0)", Chrome.red, Color(hex: Chrome.red, 0.15))
+        case .lost: ("Lost", Chrome.text2, grey)
+        case _ where cli == .shell: (shellName, Chrome.text2, grey)
+        case .running: ("Running", accent, Color(hex: accent, 0.13))
+        case .idle where unread: ("Finished", 0xFFFFFF, .white.opacity(0.2))
+        case .idle: ("Your turn", Chrome.text2, .white.opacity(0.08))
         }
     }
 }
@@ -141,11 +162,3 @@ extension Pane {
 let shellName: String = {
     (ProcessInfo.processInfo.environment["SHELL"] ?? "sh").split(separator: "/").last.map(String.init) ?? "sh"
 }()
-
-/// The tab's dot: amber if a pane needs you, accent if one runs, mint if all are done or shells, else grey.
-func tabDot(_ panes: [Pane], accent: UInt32) -> UInt32 {
-    if panes.contains(where: \.needsYou) { return Chrome.amber }
-    if panes.contains(where: { $0.status == .running && $0.cli != .shell }) { return accent }
-    if !panes.isEmpty && panes.allSatisfy({ $0.planDone || $0.cli == .shell }) { return Chrome.mint }
-    return Chrome.idle
-}

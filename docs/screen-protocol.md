@@ -23,7 +23,8 @@ It sits beside the control socket in the same `0700` run directory
 may have any number of attached connections, each with its own style table,
 sequence numbers and acknowledgement window. The app opens one for each pane
 of the active tab (a zoomed tab's other panes stay attached, undrawn) and closes
-it when the tab is left.
+it 0.29 s after the tab is left; the answer card and the overview open one for each
+pane they show from another tab.
 
 ## Frames
 

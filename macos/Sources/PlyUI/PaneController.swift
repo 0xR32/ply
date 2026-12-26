@@ -14,6 +14,9 @@ final class PaneController: ObservableObject, Identifiable {
     @Published private(set) var title = ""
     @Published private(set) var exitCode: Int32?
     @Published private(set) var scrolledBy: UInt64?
+    /// Lines that came while the user was elsewhere, until they type here.
+    @Published private(set) var fresh: UInt64?
+    private var left: Mark?
     @Published var findOpen = false
     @Published private(set) var findCount = ""
     @Published private(set) var findFocus = 0
@@ -24,12 +27,13 @@ final class PaneController: ObservableObject, Identifiable {
 
     nonisolated var id: PaneID { paneId }
 
-    init(paneId: PaneID, model: AppModel) {
+    /// Takes over `conn` when the pane was already read off screen, so that it shows at once.
+    init(paneId: PaneID, model: AppModel, conn: DataConnection?) {
         self.paneId = paneId
         self.model = model
-        conn = DataConnection(paneId: paneId)
-        term = TerminalView(pane: self, conn: conn, metrics: model.metrics, fonts: model.termFonts, palette: model.palette)
-        conn.onWake = { [weak self] in
+        self.conn = conn ?? DataConnection(paneId: paneId)
+        term = TerminalView(pane: self, conn: self.conn, metrics: model.metrics, fonts: model.termFonts, palette: model.palette)
+        self.conn.onWake = { [weak self] in
             MainActor.assumeIsolated { self?.wake() }
         }
     }
@@ -63,7 +67,7 @@ final class PaneController: ObservableObject, Identifiable {
     }
 
     func takeKeyboard() {
-        guard let w = term.window, w.firstResponder !== term, model?.sheet == nil else { return }
+        guard focused, let w = term.window, w.firstResponder !== term, model?.covered == false else { return }
         w.makeFirstResponder(term)
     }
 
@@ -74,7 +78,7 @@ final class PaneController: ObservableObject, Identifiable {
 
     func clicked() {
         guard let m = model else { return }
-        if m.controllers.indices.contains(position), m.focused != position { m.setFocus(position) }
+        if m.controllers.indices.contains(position), m.focused != position { m.focusPane(paneId) }
         if !findOpen || term.window?.firstResponder !== term { term.window?.makeFirstResponder(term) }
     }
 
@@ -93,8 +97,45 @@ final class PaneController: ObservableObject, Identifiable {
             _ = conn.fetchAll()
             refreshFind(queryChanged: false)
         }
+        compare()
         scrolled()
         term.needsDisplay = true
+        model?.woke(paneId)
+    }
+
+    // MARK: where the user stopped reading
+
+    func stoppedReading() {
+        left = nil
+        fresh = nil
+        term.mark = nil
+        model?.marks[paneId] = conn.withReplica { Mark($0, at: Date()) }
+    }
+
+    func startedReading() {
+        left = model?.marks.removeValue(forKey: paneId)
+        compare()
+    }
+
+    /// Finds where new output begins once the lines to compare are here; the count stays as it was on arrival.
+    private func compare() {
+        guard let l = left else { return }
+        switch conn.withReplica(l.compared) {
+        case .waiting: return
+        case .missing(let line): conn.fetchHistory(around: line)
+        case .same: left = nil
+        case let .fresh(line, count):
+            left = nil
+            fresh = count
+            let ago = age(seconds: Int(Date().timeIntervalSince(l.at)))
+            term.mark = (line, "you left here \(ago == "now" ? "just now" : ago + " ago")")
+        }
+    }
+
+    func typed() {
+        guard fresh != nil else { return }
+        fresh = nil
+        term.mark = nil
     }
 
     // MARK: find
