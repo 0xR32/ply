@@ -145,7 +145,7 @@ pub struct Workspace {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tab {
-    /// Tab id.
+    /// Tab id; 0 in `layout.save` asks for a new tab.
     pub id: u64,
     /// Display name (the basename of its first pane's directory unless renamed).
     pub name: String,
@@ -441,6 +441,14 @@ pub struct Updating {
     pub restarting: u32,
     /// Panes that are busy or hold unsent typing, which restart once they are at rest.
     pub waiting: u32,
+}
+
+/// What `pane.image` returns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageFile {
+    /// The image's file, PNG, JPEG, GIF or WebP by its extension; plyd deletes it when the pane closes.
+    pub path: String,
 }
 
 /// How an `account.switch` or a `codex.sign_in` ended (`account.changed`, `codex.changed`).

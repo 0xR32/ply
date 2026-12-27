@@ -34,9 +34,11 @@
 #![forbid(unsafe_code)]
 
 mod adapter;
+mod base64;
 pub mod claude;
 pub mod codex;
 mod error;
+mod image;
 mod install;
 pub mod meta;
 pub mod plan;
@@ -49,5 +51,6 @@ pub use adapter::{
     TERM, ToolCall, adapter, cli_name,
 };
 pub use error::{Error, Result};
+pub use image::{ImageLabel, PromptImage};
 pub use meta::SessionMeta;
 pub use version::CliVersion;

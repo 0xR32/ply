@@ -18,6 +18,7 @@ use crate::adapter::{
     SessionStats, StatusSignal, base_env, cli_name, push_prompt, utf8,
 };
 use crate::error::{Error, Result};
+use crate::image::{ImageLabel, PromptImage};
 use crate::install;
 use crate::meta::SessionMeta;
 use crate::version::CliVersion;
@@ -128,6 +129,10 @@ impl Adapter for CodexAdapter {
     }
 
     /// Always the user's to read: a pane resumes only a thread its rollout proves saved.
+    fn prompt_image(&self, line: &str, label: &ImageLabel) -> Option<PromptImage> {
+        rollout::prompt_image(line, label)
+    }
+
     fn refusal(&self, _output: &str) -> Option<Refusal> {
         None
     }

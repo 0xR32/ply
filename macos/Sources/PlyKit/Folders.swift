@@ -4,6 +4,8 @@ import Foundation
 /// One item of the top bar: a folder's tabs, shown as its screens of up to four panes each.
 public struct Folder: Equatable, Sendable {
     public let name: String
+    /// The directory it stands in the bar by, the first of its tabs'.
+    public let path: String?
     /// The screens as indices into the tabs, in tab order.
     public let screens: [Int]
     /// The panes of each screen.
@@ -19,25 +21,88 @@ public struct Folder: Equatable, Sendable {
     }
 }
 
-/// The folder a tab belongs to: the project of its first pane, nil until plyd knows it; a sign-in's tab stands alone under plyd's `name` for it.
-public func home(of tab: [PaneID], name: String, infos: [PaneID: Pane]) -> String? {
-    // plyd names every other tab after the directory it opened in, which for a worktree is not the project.
-    name.hasSuffix(" sign-in") ? name : tab.lazy.compactMap { infos[$0] }.first?.project
+/// The folder a pane belongs to, and the directory it stands in the bar by; a sign-in has none.
+public struct Home: Equatable, Sendable {
+    public let name: String
+    public let path: String?
+
+    public init(name: String, path: String?) {
+        self.name = name
+        self.path = path
+    }
 }
 
-/// The tabs grouped by folder, in the order the folders first appear; a tab without a home goes by its first pane for now, and one without panes is left out.
-public func folders(tabs: [[PaneID]], homes: [String?], infos: [PaneID: Pane]) -> [Folder] {
+/// A pane's home: its project and directory, nil until plyd knows the project; a sign-in stands alone under plyd's name for its `tab`.
+public func home(of p: Pane, on tab: String) -> Home? {
+    // plyd names every other tab after the directory it opened in, which for a worktree is not the project.
+    if tab.hasSuffix(" sign-in") { return Home(name: tab, path: nil) }
+    return (p.project ?? (p.cwd == "/" ? "/" : nil)).map { Home(name: $0, path: p.cwd) }
+}
+
+/// The tabs with every pane on a screen of its own folder, nil when all are: one that is not goes to its folder's first screen with room, else to a new one (id 0). A tab belongs to the folder of most of its panes, on a tie the first's; nil too while a pane's home is unknown, since it may decide that.
+public func regrouped(_ tabs: [Tab], homes: [PaneID: Home], limit: Int) -> [Tab]? {
+    guard tabs.allSatisfy({ $0.paneIds.allSatisfy { homes[$0] != nil } }) else { return nil }
+    var out = tabs
+    var folders = tabs.map { t in
+        let names = t.paneIds.compactMap { homes[$0]?.name }
+        return names.max { a, b in names.count { $0 == a } < names.count { $0 == b } }
+    }
+    var astray: [(id: PaneID, folder: String)] = []
+    for i in out.indices {
+        for id in tabs[i].paneIds {
+            if let f = homes[id]?.name, f != folders[i] { astray.append((id, f)) }
+        }
+        out[i].paneIds.removeAll { id in astray.contains { $0.id == id } }
+    }
+    guard !astray.isEmpty else { return nil }
+    for (id, folder) in astray {
+        if let t = out.indices.first(where: { folders[$0] == folder && out[$0].paneIds.count < limit }) {
+            out[t].paneIds.append(id)
+        } else {
+            out.append(Tab(id: 0, name: folder, position: 0, paneIds: [id], focusPaneId: nil, zoomed: false))
+            folders.append(folder)
+        }
+    }
+    for i in out.indices {
+        out[i].position = UInt32(i)
+        if let f = out[i].focusPaneId, !out[i].paneIds.contains(f) { out[i].focusPaneId = nil }
+        if out[i].paneIds.count < 2 { out[i].zoomed = false }
+    }
+    return out
+}
+
+/// Whether path `a` stands before `b`: folder by folder in Finder's order, a parent before what is in it, and no path last.
+func stands(_ a: String?, before b: String?) -> Bool {
+    guard let a, let b else { return a != nil && b == nil }
+    let x = a.split(separator: "/"), y = b.split(separator: "/")
+    for (i, j) in zip(x, y) where i != j {
+        let o = String(i).localizedStandardCompare(String(j))
+        return o == .orderedSame ? i < j : o == .orderedAscending
+    }
+    return x.count < y.count
+}
+
+/// The tabs grouped by folder, the folders in the order of their paths; a tab without a home goes by its first pane for now, and one without panes is left out.
+public func folders(tabs: [[PaneID]], homes: [Home?], infos: [PaneID: Pane]) -> [Folder] {
     var order: [String] = []
     var screens: [String: [Int]] = [:]
+    var paths: [String: String] = [:]
     for i in tabs.indices where !tabs[i].isEmpty {
         let first = tabs[i].lazy.compactMap { infos[$0] }.first
-        let name = (homes.indices.contains(i) ? homes[i] : nil) ?? first.map { $0.project ?? $0.cwd.split(separator: "/").last.map(String.init) ?? "/" } ?? "Tab \(i + 1)"
-        if screens[name] == nil { order.append(name) }
-        screens[name, default: []].append(i)
+        let home = (homes.indices.contains(i) ? homes[i] : nil)
+            ?? first.map { Home(name: $0.project ?? $0.cwd.split(separator: "/").last.map(String.init) ?? "/", path: $0.cwd) }
+            ?? Home(name: "Tab \(i + 1)", path: nil)
+        if screens[home.name] == nil { order.append(home.name) }
+        screens[home.name, default: []].append(i)
+        if stands(home.path, before: paths[home.name]) { paths[home.name] = home.path }
     }
-    return order.map { name in
+    let sorted = order.enumerated().sorted { a, b in
+        let (x, y) = (paths[a.element], paths[b.element])
+        return stands(x, before: y) || (!stands(y, before: x) && a.offset < b.offset)
+    }
+    return sorted.map { _, name in
         let s = screens[name] ?? []
-        return Folder(name: name, screens: s, panes: s.map { tabs[$0] })
+        return Folder(name: name, path: paths[name], screens: s, panes: s.map { tabs[$0] })
     }
 }
 
@@ -82,6 +147,9 @@ extension [Folder] {
         guard let f = index(ofTab: tab) else { return nil }
         return ([tab] + self[f].screens).first { t in self[f].screens.firstIndex(of: t).map { held(self[f].panes[$0]) < limit } ?? false }
     }
+
+    /// The address the first pane of a new folder at `path` gets.
+    public func next(newAt path: String) -> Address { Address(folder: (firstIndex { stands(path, before: $0.path) } ?? count) + 1, pane: 1) }
 
     /// The address a pane added to `tab` gets.
     public func next(inTab tab: Int) -> Address? {

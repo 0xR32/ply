@@ -560,6 +560,12 @@ impl TailState {
     }
 }
 
+/// The rollout of `thread` under `sessions`, whatever day it is from; blocks on file I/O.
+pub(crate) fn rollout_of(pane_id: PaneId, sessions: &Path, thread: &str) -> Option<PathBuf> {
+    let files = rollouts_in(pane_id, &all_day_dirs(pane_id, sessions));
+    named(&[thread.to_owned()], &files)
+}
+
 /// The first file in `files` whose thread is one of `threads`.
 fn named(threads: &[String], files: &[(PathBuf, String)]) -> Option<PathBuf> {
     files

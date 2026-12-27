@@ -9,6 +9,7 @@ final class PaneController: ObservableObject, Identifiable {
     let conn: DataConnection
     private(set) var term: TerminalView!
     @Published var info: Pane?
+    let pictures: Pictures
     @Published var position = 0
     @Published private(set) var focused = false
     @Published private(set) var title = ""
@@ -32,7 +33,9 @@ final class PaneController: ObservableObject, Identifiable {
         self.paneId = paneId
         self.model = model
         self.conn = conn ?? DataConnection(paneId: paneId)
+        pictures = model.pictures(of: paneId)
         term = TerminalView(pane: self, conn: self.conn, metrics: model.metrics, fonts: model.termFonts, palette: model.palette)
+        pictures.onChange = { [weak self] in self?.term.needsDisplay = true }
         self.conn.onWake = { [weak self] in
             MainActor.assumeIsolated { self?.wake() }
         }
@@ -56,6 +59,7 @@ final class PaneController: ObservableObject, Identifiable {
     func detach() {
         term.stop()
         term.removeFromSuperview()
+        pictures.show([])
         conn.close()
     }
 

@@ -102,12 +102,19 @@ extension AppModel {
         DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.focusedController?.takeKeyboard() } }
     }
 
+    /// The folder of the bar the form's pane goes to, and its screen when it joins one.
+    private func place(of f: NewPaneForm) -> (folder: Int?, tab: Int?) {
+        let bar = self.bar, name = f.places.first { $0.path == f.path }?.name
+        guard let i = bar.firstIndex(where: { $0.name == name }) else { return (nil, nil) }
+        let from = bar[i].screens.contains(active) ? active : bar[i].screens[0]
+        return (i, f.target == .here ? bar.room(from: from, limit: maxPanesPerTab) { $0.count } : nil)
+    }
+
     /// The address the form's pane will have.
     func address(of f: NewPaneForm) -> Address? {
-        let bar = self.bar
-        if f.target == .here { return bar.next(inTab: active) }
-        let name = f.places.first { $0.path == f.path }?.name
-        guard let i = bar.firstIndex(where: { $0.name == name }) else { return Address(folder: bar.count + 1, pane: 1) }
+        let bar = self.bar, to = place(of: f)
+        if let tab = to.tab { return bar.next(inTab: tab) }
+        guard let i = to.folder else { return bar.next(newAt: f.path) }
         return Address(folder: i + 1, pane: bar[i].ids.count + 1)
     }
 
@@ -125,7 +132,7 @@ extension AppModel {
         }
         f.error = nil
         f.pending = true
-        createPane(tab: f.target == .here ? tabIds[safe: active] : nil, cli: f.cli, cwd: cwd, worktree: worktree, prompt: f.cli != .shell && !prompt.isEmpty ? prompt : nil) {
+        createPane(tab: place(of: f).tab.map { tabIds[$0] }, cli: f.cli, cwd: cwd, worktree: worktree, prompt: f.cli != .shell && !prompt.isEmpty ? prompt : nil) {
             f.pending = false
             f.error = $0
         }

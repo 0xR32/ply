@@ -34,6 +34,7 @@ private struct Ink {
 private struct Screen {
     let top: UInt64
     let live: UInt64
+    let base: UInt64
     let cols: Int
     let rows: [ReplicaRow?]
     let styles: [UInt16: Style]
@@ -41,7 +42,15 @@ private struct Screen {
     let modes: Modes
 }
 
+/// A prompt's image where it was last drawn.
+private struct Shown {
+    let label: ImageLabel
+    let picture: PromptImage
+    let frame: CGRect
+}
+
 private let strike: UInt8 = 9
+private let imagePad: CGFloat = 5
 
 private extension ReplicaRow {
     var isBlank: Bool { cells.allSatisfy { $0.codepoint == 0 || $0.codepoint == 32 } }
@@ -61,6 +70,13 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     private var linkPress: String?
     private var hoverLink: [Segment]?
     private var mouseCell: (UInt16, UInt16)?
+    private var spread = Spread(blank: [], gaps: [], above: nil)
+    /// How far the wheel went up over the rows that images pushed out at the top.
+    private var lifted = 0
+    private var shown: [Shown] = []
+    private var hoverImage: ImageLabel?
+    private var imagePress: ImageLabel?
+    private var zoom: ZoomView?
     private var scrollAccum: CGFloat = 0
     private var cursorOn = true
     private var keyText: [String]?
@@ -185,13 +201,15 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
             guard r.hasScreen else { return nil }
             let live = r.firstLiveLine
             let t = min(max(top ?? live, r.scrollbackBase), live)
-            return Screen(top: t, live: live, cols: Int(r.cols), rows: (0..<UInt64(r.rows)).map { r.row(atLine: t + $0) },
+            return Screen(top: t, live: live, base: r.scrollbackBase, cols: Int(r.cols), rows: (0..<UInt64(r.rows)).map { r.row(atLine: t + $0) },
                          styles: r.styles, cursor: r.cursor, modes: r.modes)
         }
         guard let f = frame else { return }
         let m = metrics
+        let strips = makeRoom(f)
+        if !strips.isEmpty { ctx.clip(to: CGRect(x: 0, y: padY, width: bounds.width, height: CGFloat(f.rows.count) * m.cellH)) }
         if held, let last = f.rows.lastIndex(where: { $0?.isBlank == false }) {
-            ctx.translateBy(x: 0, y: min(0, bounds.height - 2 * padY - CGFloat(last + 1) * m.cellH))
+            ctx.translateBy(x: 0, y: min(0, bounds.height - 2 * padY - CGFloat((spread.places[last] ?? last) + 1) * m.cellH))
         }
         let baseline = ((m.cellH - (m.ascent + m.descent)) / 2 + m.ascent).rounded()
         let sel = selection?.ordered
@@ -207,7 +225,12 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
             }
             let d = cache[row.generation] ?? build(row, cols: f.cols, styles: f.styles, inks: &inks)
             next[row.generation] = d
-            let ry = padY + CGFloat(y) * m.cellH
+            guard let ry = rowY(y) else { continue }
+            if let room = strips[y], let b = d.bgs.first, b.x == 0 {
+                ctx.setFillColor(b.color)
+                ctx.fill(CGRect(x: padX, y: ry + m.cellH, width: b.w, height: room))
+            }
+            guard strips.isEmpty || ry >= padY else { continue }
             for b in d.bgs {
                 ctx.setFillColor(b.color)
                 ctx.fill(CGRect(x: padX + b.x, y: ry, width: b.w, height: m.cellH))
@@ -223,11 +246,12 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
             draw(d.runs, at: CGPoint(x: padX, y: ry + baseline), in: ctx)
             for deco in d.decos { draw(deco, rowY: ry, baseline: baseline, in: ctx) }
         }
+        for s in shown { draw(s, in: ctx) }
         cache = next
         if let segs = hoverLink {
             ctx.setFillColor(theme.cursor.cg)
             for s in segs where s.line >= f.top && s.line < f.top + UInt64(f.rows.count) && s.last >= s.first {
-                let y = padY + CGFloat(s.line - f.top + 1) * m.cellH - 1.5
+                guard let y = rowY(Int(s.line - f.top)).map({ $0 + m.cellH - 1.5 }) else { continue }
                 ctx.fill(CGRect(x: padX + CGFloat(s.first) * m.cellW, y: y, width: CGFloat(s.last - s.first + 1) * m.cellW, height: 1.5))
             }
         }
@@ -294,7 +318,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         let y = Int(mark.line - f.top), m = metrics, color = palette.theme.cursor.cg
         func blank(_ y: Int) -> Bool { f.rows.indices.contains(y) && f.rows[y]?.isBlank == true }
         let row = blank(y) ? y : blank(y - 1) ? y - 1 : nil
-        let at = padY + (row.map { CGFloat($0) + 0.5 } ?? CGFloat(y)) * m.cellH
+        guard let at = row.map({ rowY($0).map { $0 + m.cellH / 2 } }) ?? (y == 0 ? padY : rowY(y - 1).map { $0 + m.cellH }) else { return }
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: mark.words, attributes: [
             NSAttributedString.Key(kCTFontAttributeName as String): fonts.regular,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
@@ -315,9 +339,9 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         let c = f.cursor
         let row = f.live - f.top + UInt64(c.row)
         let active = focused && window?.isKeyWindow == true
-        guard c.visible, f.modes.cursorShown, cursorOn || !active, row < UInt64(f.rows.count) else { return }
+        guard c.visible, f.modes.cursorShown, cursorOn || !active, row < UInt64(f.rows.count), let y = rowY(Int(row)) else { return }
         let m = metrics
-        let at = CGPoint(x: padX + CGFloat(c.col) * m.cellW, y: padY + CGFloat(row) * m.cellH)
+        let at = CGPoint(x: padX + CGFloat(c.col) * m.cellW, y: y)
         let cell = CGRect(origin: at, size: CGSize(width: m.cellW, height: m.cellH))
         ctx.setFillColor(palette.theme.cursor.cg)
         if !marked.isEmpty {
@@ -466,6 +490,80 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         return d
     }
 
+    // MARK: a prompt's images
+
+    /// Finds the images on screen and where they and the rows stand; answers the height of the room below each row that has some.
+    private func makeRoom(_ f: Screen) -> [Int: CGFloat] {
+        shown = []
+        let live = f.top == f.live
+        var found: [(row: ImageRow, pictures: [(ImageLabel, PromptImage)], frames: [CGRect])] = []
+        if let pane, let cli = pane.info?.cli {
+            let most = CGFloat(min(6, max(2, f.rows.count / 4))) * metrics.cellH - 2 * imagePad
+            let rows = imageRows(f.rows, styles: f.styles, cli: cli, live: live)
+            pane.pictures.show(rows.flatMap(\.labels))
+            for row in rows {
+                let ready = row.labels.compactMap { l in pane.pictures[l].map { (l, $0) } }
+                guard !ready.isEmpty else { continue }
+                let x = CGFloat(row.col) * metrics.cellW
+                found.append((row, ready, strip(ready.map(\.1.size), width: CGFloat(f.cols) * metrics.cellW - x, height: most)))
+            }
+        }
+        func height(_ frames: [CGRect]) -> Int { Int((((frames.map(\.height).max() ?? 0) + 2 * imagePad) / metrics.cellH).rounded(.up)) }
+        let cursor = live ? Int(f.cursor.row) : -1
+        spread = Spread(blank: f.rows.enumerated().map { $0 != cursor && $1?.isBlank == true }, gaps: found.map { Gap(after: $0.row.row, rows: height($0.frames)) },
+                        above: live ? nil : Int(f.top - f.base), up: lifted)
+        lifted = min(lifted, spread.hidden)
+        var room: [Int: CGFloat] = [:]
+        for (row, pictures, frames) in found {
+            room[row.row] = CGFloat(height(frames)) * metrics.cellH
+            guard let y = rowY(row.row) else { continue }
+            for ((label, picture), frame) in zip(pictures, frames) {
+                shown.append(Shown(label: label, picture: picture, frame: frame.offsetBy(dx: padX + CGFloat(row.col) * metrics.cellW, dy: y + metrics.cellH + imagePad)))
+            }
+        }
+        return room
+    }
+
+    /// The top of row `y` of the view; nil for one that gave its room to an image.
+    private func rowY(_ y: Int) -> CGFloat? {
+        guard spread.places.indices.contains(y) else { return padY + CGFloat(y) * metrics.cellH }
+        return spread.places[y].map { padY + CGFloat($0) * metrics.cellH }
+    }
+
+    private func draw(_ s: Shown, in ctx: CGContext) {
+        let r = s.frame, path = CGPath(roundedRect: r, cornerWidth: min(4, r.width / 2), cornerHeight: min(4, r.height / 2), transform: nil)
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.clip()
+        ctx.interpolationQuality = .high
+        ctx.translateBy(x: r.minX, y: r.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(s.picture.image, in: CGRect(origin: .zero, size: r.size))
+        ctx.restoreGState()
+        let hover = s.label == hoverImage
+        ctx.setStrokeColor(hover ? palette.theme.cursor.cg : palette.theme.fg.cg.copy(alpha: 0.25) ?? palette.theme.fg.cg)
+        ctx.setLineWidth(hover ? 2 : 1)
+        ctx.addPath(path)
+        ctx.strokePath()
+    }
+
+    private func image(at p: NSPoint) -> Shown? { shown.first { $0.frame.contains(p) } }
+
+    private func grow(_ s: Shown) {
+        zoom?.removeFromSuperview()
+        let z = ZoomView(picture: s.picture, number: s.label.number, from: s.frame, in: bounds, ground: palette.theme.bg.cg)
+        z.onClose = { [weak self] in self?.shrink() }
+        addSubview(z)
+        zoom = z
+        z.open()
+    }
+
+    private func shrink() {
+        guard let z = zoom else { return }
+        zoom = nil
+        z.close(to: shown.first { $0.picture.path == z.path }?.frame)
+    }
+
     // MARK: scrollback
 
     private func scrollState() -> (live: UInt64, base: UInt64, rows: UInt64, modes: Modes) {
@@ -517,6 +615,14 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         guard steps != 0 else { return }
         let s = scrollState()
         let n = min(abs(steps), 10)
+        if viewTop == nil, s.modes.mouseReporting || s.modes.altScreen || s.live == s.base {
+            let to = min(max(lifted + steps, 0), spread.hidden)
+            if to != lifted {
+                lifted = to
+                needsDisplay = true
+                return
+            }
+        }
         if s.modes.mouseReporting {
             let (col, row, x, y) = pointer(convert(e.locationInWindow, from: nil))
             let ev = MouseEvent(action: 0, button: steps > 0 ? 4 : 5, mods: Keys.mods(e.modifierFlags), col: col, row: row, x: x, y: y)
@@ -537,7 +643,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     private func pointer(_ p: NSPoint) -> (UInt16, UInt16, Float, Float) {
         let (cols, rows) = conn.withReplica { (Int($0.cols), Int($0.rows)) }
         let col = min(max(Int(((p.x - padX) / metrics.cellW).rounded(.down)), 0), max(cols - 1, 0))
-        let row = min(max(Int(((p.y - padY) / metrics.cellH).rounded(.down)), 0), max(rows - 1, 0))
+        let row = min(max(spread.row(at: Int(((p.y - padY) / metrics.cellH).rounded(.down))), 0), max(rows - 1, 0))
         let w = Float(metrics.cellW.rounded()), h = Float(metrics.cellH.rounded())
         return (UInt16(col), UInt16(row), (Float(col) + 0.5) * w, (Float(row) + 0.5) * h)
     }
@@ -569,6 +675,10 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
             linkPress = l.url
             return
         }
+        if let i = image(at: p) {
+            imagePress = i.label
+            return
+        }
         if scrollState().modes.mouseReporting && !e.modifierFlags.contains(.shift) {
             report(0, button: 1, e)
             return
@@ -597,6 +707,11 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
             if link(at: p)?.url == url { Self.open(url) }
             return
         }
+        if let label = imagePress {
+            imagePress = nil
+            if let i = image(at: p), i.label == label { grow(i) }
+            return
+        }
         if selecting {
             selecting = false
             if e.clickCount <= 1, !e.modifierFlags.contains(.shift), let s = selection, s.anchor == s.head { selection = nil }
@@ -607,6 +722,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     }
 
     override func mouseDragged(with e: NSEvent) {
+        if imagePress != nil { return }
         if selecting {
             let pos = absPos(convert(e.locationInWindow, from: nil))
             if let s = selection, s.head != pos {
@@ -620,7 +736,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
 
     override func mouseMoved(with e: NSEvent) {
         updateHover(e)
-        report(2, button: 0, e)
+        if hoverImage == nil { report(2, button: 0, e) }
     }
 
     override func flagsChanged(with e: NSEvent) {
@@ -631,10 +747,12 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     private func updateHover(_ e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
         let hover = e.modifierFlags.contains(.command) && bounds.contains(p) ? link(at: p)?.segments : nil
-        if hover != hoverLink {
+        let over = zoom == nil ? image(at: p)?.label : nil
+        if hover != hoverLink || over != hoverImage {
             hoverLink = hover
+            hoverImage = over
             needsDisplay = true
-            (hover == nil ? NSCursor.iBeam : NSCursor.pointingHand).set()
+            pointerShape.set()
         }
     }
 
@@ -655,6 +773,8 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         if e.buttonNumber == 2 { report(1, button: 3, e) }
     }
 
+    private var pointerShape: NSCursor { hoverLink == nil && hoverImage == nil ? .iBeam : .pointingHand }
+
     override func updateTrackingAreas() {
         for t in trackingAreas { removeTrackingArea(t) }
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect, .cursorUpdate], owner: self))
@@ -662,7 +782,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     }
 
     override func cursorUpdate(with e: NSEvent) {
-        (hoverLink == nil ? NSCursor.iBeam : NSCursor.pointingHand).set()
+        pointerShape.set()
     }
 
     override func menu(for e: NSEvent) -> NSMenu? {
@@ -689,6 +809,10 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
 
     override func keyDown(with e: NSEvent) {
         if e.modifierFlags.contains(.command) { return }
+        if zoom != nil {
+            shrink()
+            if e.keyCode == 53 { return }
+        }
         let wasMarked = !marked.isEmpty
         keyText = []
         interpretKeyEvents([e])
@@ -700,8 +824,9 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         }
         let ev = wasMarked ? KeyEvent(key: 0, text: text) : Keys.event(e, text: text)
         guard let ev else { return }
-        if viewTop != nil || selection != nil {
+        if viewTop != nil || selection != nil || lifted > 0 {
             viewTop = nil
+            lifted = 0
             selection = nil
             needsDisplay = true
             pane?.scrolled()
@@ -741,7 +866,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
 
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         let c = conn.withReplica { $0.cursor }
-        let r = NSRect(x: padX + CGFloat(c.col) * metrics.cellW, y: padY + CGFloat(c.row) * metrics.cellH, width: metrics.cellW, height: metrics.cellH)
+        let r = NSRect(x: padX + CGFloat(c.col) * metrics.cellW, y: rowY(Int(c.row)) ?? padY, width: metrics.cellW, height: metrics.cellH)
         guard let w = window else { return .zero }
         return w.convertToScreen(convert(r, to: nil))
     }
@@ -773,6 +898,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
 
     private func typePaste(_ text: String) {
         viewTop = nil
+        lifted = 0
         needsDisplay = true
         pane?.scrolled()
         conn.send(.paste(allowUnsafe: false, text: text))

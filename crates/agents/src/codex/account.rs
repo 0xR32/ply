@@ -14,6 +14,7 @@ use serde::de::IgnoredAny;
 use serde_json::Value;
 
 use crate::adapter::utf8;
+use crate::base64;
 use crate::error::{Result, invalid};
 
 /// The file under `CODEX_HOME` where Codex keeps its sign-in.
@@ -104,39 +105,10 @@ fn id_token_claims(token: &str) -> Result<Claims> {
     else {
         return Err(invalid(WHAT, "the ID token is not a JWT"));
     };
-    let bytes = base64url(payload)
+    let bytes = base64::decode(payload, *b"-_")
         .ok_or_else(|| invalid(WHAT, "the ID token's payload is not base64url"))?;
     serde_json::from_slice(&bytes)
         .map_err(|_| invalid(WHAT, "the ID token's payload is not a JSON object"))
-}
-
-/// RFC 4648 §5 without padding (trailing `=` tolerated); `None` for any other character or an impossible length.
-fn base64url(text: &str) -> Option<Vec<u8>> {
-    let text = text.trim_end_matches('=');
-    if text.len() % 4 == 1 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(text.len() / 4 * 3 + 2);
-    let mut acc: u32 = 0;
-    let mut bits = 0;
-    for byte in text.bytes() {
-        let sextet = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'-' => 62,
-            b'_' => 63,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(sextet);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits).to_le_bytes()[0]);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
 }
 
 #[cfg(test)]
@@ -182,30 +154,6 @@ mod tests {
         })
         .to_string()
         .into_bytes()
-    }
-
-    #[test]
-    fn base64url_decodes_every_length_and_refuses_other_alphabets() {
-        for text in [
-            "",
-            "f",
-            "fo",
-            "foo",
-            "foob",
-            "fooba",
-            "foobar",
-            "\u{ff}\u{fe}?>",
-        ] {
-            assert_eq!(
-                base64url(&encode(text.as_bytes())).unwrap(),
-                text.as_bytes()
-            );
-        }
-        assert_eq!(base64url("Zm9vYg==").unwrap(), b"foob");
-        assert_eq!(base64url("-_8").unwrap(), [0xfb, 0xff]);
-        for bad in ["Zm9vY", "Zm+v", "Zm/v", "Zm9v YQ", "Zm9v\n"] {
-            assert_eq!(base64url(bad), None, "{bad:?}");
-        }
     }
 
     #[test]

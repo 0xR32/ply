@@ -239,8 +239,9 @@ installs no clipboard-read callback.
 ## The view
 
 The app is the Swift package in `macos/`: `PlyKit` holds the protocol side
-(`DataConnection.swift`, `Replica.swift`, `Selection.swift`, `Drops.swift`) and
-`PlyUI` the view (`TerminalView.swift`, `Keys.swift`, `PaneController.swift`).
+(`DataConnection.swift`, `Replica.swift`, `Selection.swift`, `Drops.swift`,
+`Pictures.swift`) and `PlyUI` the view (`TerminalView.swift`, `ZoomView.swift`,
+`Keys.swift`, `PaneController.swift`).
 
 **Which panes attach.** Only the active tab's panes have a view, laid out by
 count (Ruling R56): one fills the tab, two and three are equal full-height
@@ -294,6 +295,31 @@ in the underline colour) and strikethrough are drawn; overline and blink are
 not. The selection is painted in the theme's selection colour behind the text,
 and a ⌘-hovered link is underlined in the cursor colour.
 
+**Images.** A sent prompt's images stand under it, side by side and up to six
+rows high, never larger than they are. The app finds the prompts on screen by how
+the CLIs draw them (`imageRows` in `PlyKit/Pictures.swift`): Claude Code's
+`⎿  [Image #N]` rows, and Codex's `›` block with a label in its text, except the
+last one, which is where the user types. It asks plyd for an image
+(`pane.image`) whenever its label comes on screen, shows the one it has
+meanwhile, since the pane may have gone to another session with other images
+under the same numbers, and asks again, at most every 20 s, while the CLI has not
+saved it (`Pictures`). A session just moved to the background has no file of its
+own until its next prompt, so an app started in between shows its images only
+then.
+
+The program knows nothing of the rows an image takes, so the view makes the room
+(`Spread`): first from the empty rows below the image, all but one of a run of
+three or more, then from the top of the view. The last row, and so the input,
+stays where the program put it. The wheel brings the rows at the top back before
+it scrolls the program, and a key or a paste returns to the bottom; scrolled back
+in ply's own scrollback, the top gives up only what older lines can scroll to.
+Everything that turns a row into a place or back goes through `Spread`: text,
+selection, links, the cursor, the input method, and the cell a click reports.
+
+A click on an image grows it over its pane, up to its own size, with the rest
+dimmed; a click or Esc puts it back. Neither reaches the program, since an Esc
+would interrupt the turn; any other key puts it back and is typed.
+
 **Where you stopped reading.** Leaving a pane, or the window, keeps the absolute
 line of its last row with text and that row (`Mark.swift`). On return, when the row is still there, a
 line in the accent colour with "you left here 6 min ago" takes the place below it and the header counts what came after,
@@ -326,10 +352,13 @@ to the next pane at once.
 title bar of an empty compact toolbar (40 pt on macOS 26), so AppKit itself
 keeps the window buttons in its middle; in full screen the toolbar hides with
 the menu bar and the top bar is 38 pt. It has one item per folder: the tabs
-whose first pane opened in the same project, in the order the projects first
-appear (`folders` in PlyKit's `Folders.swift`). A tab stays in its folder while
-the app runs, also when its agent moves to another directory; the header follows
-the agent. Two repositories whose folders
+of one project, in the order of their paths (`folders` in PlyKit's
+`Folders.swift`). Every pane stands on a tab of its own folder: once plyd has
+said which project each pane is in, at the app's start or after a pane opened, one
+on another folder's tab goes to its folder's first tab with room, else to a new
+one, with one `layout.save` (`regrouped`). A tab mixed before belongs to the
+folder most of its panes are in. After that a pane stays while the app runs,
+also when its agent moves to another directory; the header follows the agent. Two repositories whose folders
 have the same name share an item, and a sign-in's tab has its own. An item holds
 a cell for each pane, grouped by tab, and the tabs are the folder's screens. A
 cell's picture says whether the pane needs you, runs (filled by the plan's
@@ -519,7 +548,9 @@ p99 and 509 µs max, and 21 / 34 / 62 / 78 µs while another pane streamed
   its trailing punctuation and a soft-wrapped link opens whole; `DropsTests`:
   dropped paths are escaped as terminals type them; `FoldersTests`: which tabs
   share a folder, the addresses, the ways between screens and panes, which cells
-  fold and what each says; `PlydTests`: a shell pane
+  fold and what each says; `PicturesTests`: which rows of either CLI name a
+  prompt's images, where the rows go to make room, the images' sizes, and when an
+  image is asked for, kept and replaced; `PlydTests`: a shell pane
   in a sandboxed plyd runs typed input, resizes and reports its exit.
 - `crates/daemon/tests/lifecycle.rs`:
   `an_osc_11_query_is_answered_with_the_palette_background` and

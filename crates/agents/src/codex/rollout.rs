@@ -11,6 +11,7 @@ use serde_json::value::RawValue;
 
 use crate::adapter::str_field;
 use crate::error::{Error, Result, invalid, json};
+use crate::image::{ImageLabel, PromptImage};
 use crate::plan::{ItemStatus, progress_of};
 
 use super::literal::{parse_literal, skip_space};
@@ -340,6 +341,33 @@ impl FramedLine {
             }),
         }
     }
+}
+
+/// The image `label` names, when `line` is the record of its prompt: a user message holds each image between `<image name=[Image #N]…>` and `</image>`, and its text beside them.
+pub fn prompt_image(line: &str, label: &ImageLabel) -> Option<PromptImage> {
+    if !line.contains("\"input_image\"") {
+        return None;
+    }
+    let record: Value = serde_json::from_str(line).ok()?;
+    let message = record
+        .get("payload")
+        .filter(|p| p["type"] == "message" && p["role"] == "user")?;
+    let parts = message.get("content")?.as_array()?;
+    let text = |part: &Value| part.get("text").and_then(Value::as_str).map(str::to_owned);
+    let prompt: String = parts
+        .iter()
+        .filter_map(text)
+        .filter(|t| !t.starts_with("<image name=") && t != "</image>")
+        .collect();
+    let tag = format!("<image name=[Image #{}]", label.number);
+    let at = parts
+        .iter()
+        .position(|p| text(p).is_some_and(|t| t.starts_with(&tag)))?;
+    let url = parts.get(at + 1)?.get("image_url")?.as_str()?;
+    let (media_type, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
+    label
+        .is_in(&prompt)
+        .then(|| PromptImage::decode(media_type, data))?
 }
 
 /// The thread UUID of a rollout file name `rollout-<YYYY-MM-DDThh-mm-ss>-<uuid>.jsonl`; `None` for other names.

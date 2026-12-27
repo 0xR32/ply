@@ -89,9 +89,10 @@ message bumps it, with exceptions whose mismatch is already loud:
 (see there); the `usage.get` method (Ruling R59); the Claude account
 switch (the `account.list` and `account.switch` methods and the
 `account.changed` event); Codex's sign-in (the `codex.account` and
-`codex.sign_in` methods and the `codex.changed` event); and `pane.update`. A plyd from before answers
-the new methods `unknown_method`, and an app from before ignores events it does
-not know. The client checks `welcome.v` the same way.
+`codex.sign_in` methods and the `codex.changed` event); `pane.update`;
+`pane.image`; and `layout.save`'s tab id 0. A plyd from before answers the new methods `unknown_method`, and
+an app from before ignores events it does not know. The client checks
+`welcome.v` the same way.
 
 Anything else as the first line also ends the connection: a `req` is answered
 `bad_request` ("send hello first") on its own id, and an unreadable line is
@@ -147,6 +148,7 @@ the results are made of are under **Records**.
 | `pane.answer` | `{pane_id, answer}` | `{}` |
 | `pane.resume` | `{pane_id}` | `Pane` |
 | `pane.update` | `{}` | `Updating` |
+| `pane.image` | `{pane_id, number, prompt?}` | `ImageFile` |
 | `session.list` | `{workspace_id, include_closed}` | `Session[]` |
 | `theme.set` | `{palette}` | `{}` |
 | `layout.get` | `{workspace_id}` | `Layout` |
@@ -283,6 +285,17 @@ because they are busy, have work in the background or hold unsent typing. Both
 are 0 when every pane is current. Asking again changes nothing for a pane that
 already waits. The restarts show as `pane.status`; ⌘R in the app sends it.
 
+### `pane.image`
+
+Finds the image behind an `[Image #<number>]` that an agent pane shows and
+answers a file with it: plyd reads it from the session file the CLI itself keeps
+(`docs/agents.md`, **A prompt's images**) and writes it to
+`run/panes/<id>/images/`, so no image bytes cross C1. `prompt` is the text of
+the prompt as it stands on screen, from which only whitespace may differ; it is
+needed for Codex, which numbers each prompt's images from 1. The newest match
+wins. `not_found` while the session has no such image, which includes the moment
+between a prompt's appearance and the CLI saving it, and for a shell.
+
 ### `session.list`
 
 The stored record of every pane of the workspace, one `Session` each: open
@@ -314,6 +327,8 @@ Replaces the workspace's arrangement with `layout`:
 - every tab id must be a tab of this workspace, every pane id an open pane of
   it, no pane may appear twice, and no tab may end up with more than 4 panes
   (R56), else `bad_request` and nothing changes;
+- a tab with id 0, of which there may be several, is a new one and gets its id;
+  a plyd from before refuses it as `bad_request`;
 - tabs take the order of their `position` values; tabs the layout leaves out
   keep their relative order after the ones it names;
 - each named tab takes `name`, `zoomed` and the panes in `pane_ids` order,
@@ -531,6 +546,9 @@ key is part of it.
 
 **`Updating`** — `{restarting, waiting}`, two counts of panes: see `pane.update`.
 
+**`ImageFile`** — `{path}`, a PNG, JPEG, GIF or WebP file that lasts as long as
+its pane: see `pane.image`.
+
 **`CodexAccounts`** — `{current?, signing_in?}`: see `codex.account`.
 
 **`TerminalTheme`** (the `palette` of `theme.set`) — camelCase keys, colours as
@@ -556,7 +574,7 @@ protocol change.
 | `bad_request` | Malformed line, unknown field, invalid params, or a value the launch refuses. | any method; a request before `hello` |
 | `unknown_method` | `m` names no method. | any request |
 | `version_mismatch` | `hello.v` differs from plyd's; sent on id 0, then the connection closes. | the handshake |
-| `not_found` | No such workspace, tab or pane. | methods naming one |
+| `not_found` | No such workspace, tab, pane or image. | methods naming one |
 | `pane_alive` | `pane.close {kill:false}` on a live pane. | `pane.close` |
 | `invalid_state` | The pane's state does not allow the request: `pane.answer` without a dialog, `pane.resume` on a pane that is not `lost`, a spawn with no palette after 5 s. | `pane.answer`, `pane.resume`, `pane.create` |
 | `spawn_failed` | The process could not start: pty, exec, the pane files or a missing launch spec. | `pane.create`, `pane.resume` |

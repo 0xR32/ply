@@ -23,7 +23,7 @@ reads and writes `config.toml`, and the app's side is `Paths` in
 | control socket (C1) | `run/plyd.sock` | same |
 | screen socket (C2) | `run/data.sock` | same |
 | hook socket (C3) | `run/hook.sock`: agent panes get its path as `PLY_HOOK_SOCK`, and `ply-hook` writes one line per hook to it | same |
-| per-pane files | `run/panes/<id>/` (mode `0700`): `launch.json`, and `claude-settings.json` for Claude Code panes (mode `0600`) | same |
+| per-pane files | `run/panes/<id>/` (mode `0700`): `launch.json`, `claude-settings.json` for Claude Code panes (mode `0600`), and `images/`, the prompts' images shown in the pane; gone when it closes | same |
 | logs | `~/Library/Logs/ply/plyd.YYYY-MM-DD.log`, kept 14 days, and the app's `app.YYYY-MM-DD`, kept until deleted | `<dir>/logs/` |
 | kept drops | `ply-drops/pane-*/` in the temporary directory (`$TMPDIR`), written by the app: a hard link to, or copy of, each dropped file macOS staged in `TemporaryItems` (the ⌘⇧4 thumbnail), and each image pasted with ⌘V; deleted one turn after the turn that sent it, or when its pane closes (`docs/terminal.md`) | `<dir>/ply-drops/` |
 | LaunchAgent | `~/Library/LaunchAgents/dev.ply.app.plyd.plist` | never installed |

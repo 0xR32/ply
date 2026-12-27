@@ -272,6 +272,11 @@ public struct CodexAccount: Codable, Equatable, Sendable {
     }
 }
 
+/// What `pane.image` answers: the file of a prompt's image.
+public struct ImageFile: Codable, Equatable, Sendable {
+    public var path: String
+}
+
 /// What `pane.update` answers: the agent panes behind their CLI's installed version.
 public struct Updating: Codable, Equatable, Sendable {
     /// Those that restart at once, and those that do once they are at rest.

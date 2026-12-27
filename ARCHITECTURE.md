@@ -5,7 +5,7 @@ ply is three processes and three pieces of wire:
 | Piece | Where | Talks to |
 |---|---|---|
 | the app | `macos/` (Swift: AppKit and SwiftUI), binary `ply` | plyd over C1 (`run/plyd.sock`) and C2 (`run/data.sock`); nothing else |
-| `plyd`, the daemon | `crates/daemon` (Rust, tokio) over `crates/term`, `crates/agents`, `crates/proto` | the app over C1 and C2; every pane's child process over its pty; `ply-hook` over C3 (`run/hook.sock`); Codex rollout files and Claude Code's usage cache on disk, read-only |
+| `plyd`, the daemon | `crates/daemon` (Rust, tokio) over `crates/term`, `crates/agents`, `crates/proto` | the app over C1 and C2; every pane's child process over its pty; `ply-hook` over C3 (`run/hook.sock`); Codex rollout files, Claude Code's usage cache and, for a prompt's images, its transcripts on disk, read-only |
 | `ply-hook` | `crates/hook` (std + serde_json) | plyd over C3, once per hook or notify invocation |
 | the agents | the user's own `claude` and `codex`, found on the login-shell `PATH` | their pty; `ply-hook` through the hooks and notify program ply passes per invocation |
 
@@ -21,7 +21,7 @@ replaces the running one only once that one stops (`docs/development.md`,
 ply makes no network request (INV-1). It never calls a model, holds a key,
 rewrites a prompt or picks a model; everything it knows about a session comes
 from the CLI's own hooks, notify payloads, OSC 9 notifications and Codex's
-rollout files, and the plan usage `usage.get` answers is what the CLIs last
+rollout files (a Claude Code transcript is opened only for the images of its prompts), and the plan usage `usage.get` answers is what the CLIs last
 reported: Claude Code's status line payload in any Claude pane, else what the
 CLIs recorded on disk; no app shows it today. Switching the Claude account runs Claude
 Code's own `claude auth login` in a pane and restarts the Claude panes on the
@@ -94,12 +94,14 @@ crates/agents/src
 ├── claude/          mod.rs (launch, hook payloads → signals) · settings.rs (the hooks-only --settings file) ·
 │                    progress.rs (TodoWrite and Task tools) · usage.rs (status line rate limits, the .claude.json cache) ·
 │                    account.rs (`claude auth status` and `claude auth login` argv, the status parser) ·
-│                    background.rs (`claude agents` argv, the background session of a session id)
+│                    background.rs (`claude agents` argv, the background session of a session id) ·
+│                    transcript.rs (the images of a transcript's prompts)
 ├── codex/           mod.rs (launch, -c overrides, thread binding) · notify.rs · osc9.rs (classification) ·
-│                    rollout.rs (records, update_plan, discovery) · literal.rs (code-mode JS literals) ·
+│                    rollout.rs (records, update_plan, discovery, the images of prompts) · literal.rs (code-mode JS literals) ·
 │                    usage.rs (token_count rate limits) · account.rs (`codex login` argv, the auth.json and ID token parser)
 ├── install.rs       reads a CLI's version from its install layout without executing it
 ├── usage.rs         what both usage parsers share: window labels, RFC 3339 times
+├── image.rs         an `[Image #N]` label and the image behind it · base64.rs
 ├── meta.rs · plan.rs · version.rs
 
 crates/hook/src      main.rs: stdin (or Codex's last argv) → one C3 line, 200 ms, exit 0
@@ -115,6 +117,7 @@ crates/daemon/src
 │                    launch.rs (create, resume, restore, the move onto a CLI's update) · mod.rs
 ├── tail.rs          C4: finding and tailing a Codex pane's rollout
 ├── usage.rs         usage.get: Claude panes' status line reports, else the CLIs' own files, bounded, cached 5 s
+├── images.rs        pane.image: a prompt's image out of the CLI's session file, into the pane's directory
 ├── claude.rs        runs Claude Code's own JSON commands (`claude auth status`, `claude agents`), bounded
 ├── accounts.rs      account.list / account.switch: `claude auth status`, the sign-in pane, the restart on a new sign-in;
 │                    accounts/codex.rs: codex.account / codex.sign_in, auth.json read-only, `codex login`, the same restart
@@ -136,11 +139,12 @@ macos/               (Swift package `Ply`, binary `ply`; `swift test` runs its t
 │                    Folders.swift (the bar's folders, addresses, pane frames and what a cell says),
 │                    Question.swift (a permission dialog read off a screen), Round.swift (the order ⌘J goes in),
 │                    Mark.swift (where the user stopped reading), Overview.swift (the overview's frames),
-│                    Drops.swift (dropped files and pasted images), Palette.swift (the theme for the accent),
+│                    Drops.swift (dropped files and pasted images), Pictures.swift (which rows name a prompt's
+│                    images, the room and the sizes they get, loading them), Palette.swift (the theme for the accent),
 │                    Launcher.swift (finding and starting plyd), Socket.swift, Models.swift
 ├── Sources/PlyUI    AppKit and SwiftUI: App.swift (the window, the menu bar and every ⌘ chord), AppModel.swift
 │                    (tabs, focus, layout.save, events), TerminalView.swift (CoreText drawing, keys and IME, mouse,
-│                    selection, scrollback, drops), PaneController.swift (one pane: its connection, view and find),
+│                    selection, scrollback, drops), ZoomView.swift (a prompt's image grown), PaneController.swift (one pane: its connection, view and find),
 │                    TopBar.swift (folders, pane cells, the waiting pill, the account button),
 │                    Views.swift (the pane grid and its slides, headers, find bar),
 │                    Waiting.swift (⌘J, the answer card's question, panes read off screen), Closing.swift

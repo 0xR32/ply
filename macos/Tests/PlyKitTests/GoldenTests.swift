@@ -93,6 +93,7 @@ func json(_ d: Data) throws -> JSONValue {
             ("pane.answer", 6, .paneAnswer(paneId: 2, answer: .no)),
             ("pane.close", 5, .paneClose(paneId: 2, kill: true)),
             ("pane.create", 4, .paneCreate(workspaceId: 1, tabId: 1, cli: .claude, cwd: "/Users/example/project", worktree: WorktreeOption(name: "feature-x"), prompt: "Explain the build")),
+            ("pane.image", 34, .paneImage(paneId: 2, number: 1, prompt: "[Image #1] why is this exited")),
             ("pane.list", 3, .paneList(workspaceId: 1)),
             ("pane.resume", 7, .paneResume(paneId: 2)),
             ("pane.update", 33, .paneUpdate),
@@ -142,6 +143,7 @@ func json(_ d: Data) throws -> JSONValue {
         _ = try r("res.ok.codex.json").decode(CodexAccounts.self)
         _ = try r("res.ok.codex.api_key.json").decode(CodexAccounts.self)
         #expect(try r("res.ok.updating.json").decode(Updating.self) == Updating(restarting: 3, waiting: 1))
+        #expect(try r("res.ok.image.json").decode(ImageFile.self).path.hasSuffix("/run/panes/2/images/0a1b2c3d4e5f6071.png"))
         _ = try r("res.ok.usage.json").decode(Usage.self)
     }
 }

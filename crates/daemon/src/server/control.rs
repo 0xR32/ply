@@ -26,6 +26,7 @@ use tokio::sync::{broadcast, mpsc};
 
 use crate::accounts;
 use crate::daemon::{Shared, unix_now};
+use crate::images;
 use crate::panes::launch;
 use crate::panes::pane::PaneCmd;
 use crate::panes::registry::{internal, is_live, refuse};
@@ -292,6 +293,7 @@ async fn dispatch(shared: &Arc<Shared>, call: Call) -> Result<Value, ErrorBody> 
         Call::PaneClose(p) => close(shared, p).await,
         Call::PaneAnswer(p) => answer(shared, p).await,
         Call::PaneResume(p) => ok(&launch::resume(shared, p.pane_id).await?),
+        Call::PaneImage(p) => ok(&images::image(shared, p).await?),
         Call::PaneUpdate(Empty {}) => ok(&launch::reload_updated(shared).await),
         Call::SessionList(p) => {
             let sessions = shared

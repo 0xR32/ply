@@ -19,7 +19,7 @@ Two processes cooperate over three local Unix-socket protocols:
   visible pane's screen rows are decoded on a thread of their own and a pane redraws only when its rows changed, so
   an idle window draws nothing. Text is selected with the mouse and copied with ⌘C, ⌘F finds in a pane's scrollback,
   ⌘-click opens a link, dropped files are typed as paths, ⌘V pastes text or an image (saved, then typed as a path the
-  CLI reads), and clicks and drags reach programs that report the mouse. It never opens a pty, never spawns an agent
+  CLI reads), a prompt's images are shown under it and grow with a click, and clicks and drags reach programs that report the mouse. It never opens a pty, never spawns an agent
   and never sees raw pty bytes.
 - **plyd** is a per-user LaunchAgent, not a child of the app. It owns every pane's process and pty, runs one
   [libghostty-vt](https://github.com/ghostty-org/ghostty) terminal per pane, encodes keys, mouse, focus and paste

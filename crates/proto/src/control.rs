@@ -308,6 +308,19 @@ pub struct PaneAnswerParams {
     pub answer: Answer,
 }
 
+/// `pane.image` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaneImageParams {
+    /// Agent pane whose session holds the prompt.
+    pub pane_id: PaneId,
+    /// The N of the `[Image #N]` the CLI shows for the image.
+    pub number: u32,
+    /// The prompt as the screen shows it, line breaks and all; needed where the CLI starts the numbers over with every prompt (Codex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
 /// `session.list` params.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -391,6 +404,9 @@ pub enum Call {
     /// `pane.update` → [`crate::pane::Updating`]: restarts every agent pane behind its CLI's installed version on it, each once at rest.
     #[serde(rename = "pane.update")]
     PaneUpdate(Empty),
+    /// `pane.image` → [`crate::pane::ImageFile`]: an image of one of the session's prompts, as a file of the pane; `not_found` while the session has none such.
+    #[serde(rename = "pane.image")]
+    PaneImage(PaneImageParams),
     /// `session.list` → `Session[]`.
     #[serde(rename = "session.list")]
     SessionList(SessionListParams),
@@ -441,6 +457,7 @@ impl Call {
             Self::PaneAnswer(_) => "pane.answer",
             Self::PaneResume(_) => "pane.resume",
             Self::PaneUpdate(_) => "pane.update",
+            Self::PaneImage(_) => "pane.image",
             Self::SessionList(_) => "session.list",
             Self::ThemeSet(_) => "theme.set",
             Self::LayoutGet(_) => "layout.get",
@@ -509,6 +526,11 @@ pub const METHODS: &[MethodInfo] = &[
         name: "pane.update",
         params: "Empty",
         result: "Updating",
+    },
+    MethodInfo {
+        name: "pane.image",
+        params: "PaneImageParams",
+        result: "ImageFile",
     },
     MethodInfo {
         name: "session.list",

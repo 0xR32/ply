@@ -3,9 +3,9 @@
 How ply runs Claude Code and Codex and learns what they are doing. ply starts
 the user's own `claude` and `codex`, found on the login shell's `PATH`, in a pty
 like any terminal would, and adds per-invocation options so the CLIs report
-back. It never calls a model, holds a key, rewrites a prompt, picks a model or
-effort level, or reads a Claude Code transcript. Everything it knows about a
-session comes from four sources the CLIs produce themselves:
+back. It never calls a model, holds a key, rewrites a prompt, or picks a model or
+effort level, and it opens a Claude Code transcript only to show an image of a
+prompt (**A prompt's images**). Everything it knows about a session comes from four sources the CLIs produce themselves:
 
 | Source | CLI | Path into plyd |
 |---|---|---|
@@ -387,6 +387,27 @@ pane task reads that channel last, only when no command, exit, input write, pty
 output or timer is ready, so a long replay cannot hold back pty output or the
 answers to Codex's startup probes.
 
+## A prompt's images
+
+Both CLIs show a pasted image as the text `[Image #N]` and keep the image itself
+in the session's file. The app shows it under the prompt (`docs/terminal.md`,
+**Images**) and asks for it with `pane.image`; plyd reads the file then, once per
+question, and never tails or keeps anything else of it
+(`crates/daemon/src/images.rs`). It scans the file a line at a time, off the
+async threads, and decodes only a record that names an image, so 250 MB take
+about 0.1 s. The newest image a label names wins.
+
+| CLI | File | Record |
+|---|---|---|
+| Claude Code | `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/*/<session_id>.jsonl` | a `user` record: `imagePasteIds` lists the numbers in the order of the `image` blocks of `message.content`; for a prompt sent while Claude worked, an `attachment` with the same two (`imagePasteIds`, `prompt`) |
+| Codex | the thread's rollout | a `response_item` `message` of the `user`: an `input_text` `<image name=[Image #N] …>` before each `input_image` data URL, then the prompt's text |
+
+Claude Code's numbers count on through a session, `/clear` and `--resume`, so
+the number is enough. Codex starts over with every prompt, so the prompt's text
+has to match too, whitespace aside, because the screen wraps it. The images a
+tool returned are not a prompt's and are never matched. The parsers are
+`claude/transcript.rs` and `codex/rollout.rs` in `crates/agents/src`.
+
 ## Progress
 
 Progress is the agent's own plan, never ply's guess: `{done, total, current?}`
@@ -629,7 +650,8 @@ ply never writes `~/.claude/settings.json`, `~/.claude.json` or
 `~/.codex/config.toml`, nor anything else under `CODEX_HOME` (INV-8); it reads
 `~/.claude.json` only for the usage cache above, Codex's `auth.json` only for
 the account it names (**Signing in to Codex**), and the user's `settings.json`
-files only for their `statusLine`.
+files only for their `statusLine`, and a session's own file for its prompts'
+images (**A prompt's images**).
 Everything it configures is per invocation: Claude Code's `--settings` file
 lives in ply's own `run/panes/<id>/`, and Codex's options are `-c` arguments.
 ply never passes a permission-skipping flag, never installs or updates either
@@ -882,6 +904,10 @@ held in memory like it.
   its models); `crates/daemon/src/usage.rs` (the sources, the bounded
   tail-first reading, missing and malformed files, the 5 s cache) and
   `crates/daemon/tests/usage.rs` (a real plyd, files unchanged).
+- `crates/agents/tests/images.rs`: the image a label names in both CLIs' records,
+  a prompt queued while Claude works, wrapped text, tool images left out;
+  `crates/daemon/tests/images.rs`: `pane.image` through a real plyd and the fake
+  CLIs (the newest of a number, Codex by its prompt, the files gone with the pane).
 - `crates/hook/tests/hook.rs`: the C3 line, the payload byte for byte, INV-12
   (plyd down, stdin held open, a listener that never reads) and INV-14 (stdout
   and stderr empty on fourteen bad paths).

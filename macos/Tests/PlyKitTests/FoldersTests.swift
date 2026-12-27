@@ -25,8 +25,8 @@ struct FoldersTests {
 
     @Test func aFolderIsNamedByItsProjectThenItsDirectory() {
         let i = infos([pane(1, "api"), pane(2, nil, cwd: "/Users/example/notes"), pane(3, nil, cwd: "/"), pane(4, "example")])
-        let f = folders(tabs: [[1], [2], [3], [9], [4]], homes: [nil, nil, nil, nil, "Claude sign-in"], infos: i)
-        #expect(f.map(\.name) == ["api", "notes", "/", "Tab 4", "Claude sign-in"])
+        let f = folders(tabs: [[1], [2], [3], [9], [4]], homes: [nil, nil, nil, nil, Home(name: "Claude sign-in", path: nil)], infos: i)
+        #expect(f.map(\.name) == ["/", "api", "notes", "Tab 4", "Claude sign-in"])
         #expect(folders(tabs: [], homes: [], infos: [:]).isEmpty)
     }
 
@@ -37,17 +37,79 @@ struct FoldersTests {
     }
 
     @Test func aTabStaysInTheFolderItOpenedInWhenItsAgentGoesElsewhere() {
-        var homes: [String?] = [home(of: [1], name: "api-fix-worktree", infos: infos([pane(1, "api")]))]
-        #expect(homes == ["api"])
+        var homes = [home(of: pane(1, "api"), on: "api-fix-worktree")]
+        #expect(homes == [Home(name: "api", path: "/Users/example/code/x")])
         let moved = infos([pane(1, "docs"), pane(2, "api"), pane(3, "docs")])
         homes += [nil, nil]
         #expect(folders(tabs: [[1], [2], [3]], homes: homes, infos: moved).map(\.screens) == [[0, 1], [2]])
     }
 
-    @Test func aTabsFolderIsUnknownUntilPlydReadTheDirectory() {
-        #expect(home(of: [1], name: "api-fix-worktree", infos: infos([pane(1, nil)])) == nil)
-        #expect(home(of: [1], name: "api-fix-worktree", infos: [:]) == nil)
-        #expect(home(of: [1], name: "Codex sign-in", infos: infos([pane(1, "example")])) == "Codex sign-in")
+    @Test func aPanesFolderIsUnknownUntilPlydReadTheDirectory() {
+        #expect(home(of: pane(1, nil), on: "api-fix-worktree") == nil)
+        #expect(home(of: pane(1, nil, cwd: "/"), on: "/") == Home(name: "/", path: "/"), "it has no name to wait for")
+        #expect(home(of: pane(1, "example"), on: "Codex sign-in") == Home(name: "Codex sign-in", path: nil))
+    }
+
+    private func tabs(_ panes: [[PaneID]], zoomed: Bool = false) -> [Tab] {
+        panes.enumerated().map { i, ids in Tab(id: UInt64(i + 1), name: "t\(i + 1)", position: UInt32(i), paneIds: ids, focusPaneId: ids.last, zoomed: zoomed) }
+    }
+
+    private func homes(_ folders: [String: [PaneID]]) -> [PaneID: Home] {
+        Dictionary(uniqueKeysWithValues: folders.flatMap { f in f.value.map { ($0, Home(name: f.key, path: "/c/" + f.key)) } })
+    }
+
+    @Test func everyPaneMovesToAScreenOfItsOwnFolder() throws {
+        let h = homes(["ply": [13], "web": [14], "api": [51, 53, 45, 40, 50, 47, 49], "example": [12], "Desktop": [48]])
+        let out = try #require(regrouped(tabs([[13, 14, 51, 53], [12, 45], [40, 50], [47, 48, 49]]), homes: h, limit: 4))
+        #expect(out.map(\.paneIds) == [[51, 53, 45], [12], [40, 50], [47, 49], [13], [14], [48]])
+        #expect(out.map(\.id) == [1, 2, 3, 4, 0, 0, 0], "a folder without a screen gets a new one")
+        #expect(out.map(\.position) == [0, 1, 2, 3, 4, 5, 6])
+        #expect(out[5].name == "web")
+        #expect(out.map(\.focusPaneId) == [53, nil, 50, 49, nil, nil, nil], "a pane that left takes the focus along")
+        #expect(regrouped(out, homes: h, limit: 4) == nil, "and then they stay")
+    }
+
+    @Test func aScreenKeepsWhatBelongsThere() {
+        #expect(regrouped(tabs([[1, 2], [3], [4]]), homes: homes(["api": [1, 2, 3], "web": [4]]), limit: 4) == nil, "two screens of a folder are not joined")
+        #expect(regrouped(tabs([[1, 2, 3, 4]]), homes: homes(["ply": [1], "web": [2], "api": [3]]), limit: 4) == nil, "all wait for the last folder: 4 could make it api's screen")
+        #expect(regrouped([], homes: [:], limit: 4) == nil)
+    }
+
+    @Test func aFullScreenGivesItsPlaceBeforeANewOneIsOpened() throws {
+        let h = homes(["api": [1, 2, 3, 4], "web": [5, 6]])
+        #expect(try #require(regrouped(tabs([[1, 2, 3, 5], [6, 4]]), homes: h, limit: 4)).map(\.paneIds) == [[1, 2, 3, 4], [6, 5]])
+        let full = homes(["api": [1, 2, 3, 4, 9, 10], "web": [5, 6, 7, 8]])
+        #expect(try #require(regrouped(tabs([[1, 2, 3, 4], [5, 6, 9], [7, 8, 10]]), homes: full, limit: 4)).map(\.paneIds) == [[1, 2, 3, 4], [5, 6], [7, 8], [9, 10]], "those without room share the new one")
+    }
+
+    @Test func onePaneThatWentElsewhereMovesAloneEvenTheFirst() throws {
+        let h = homes(["web": [1, 5], "api": [2, 3, 4]])
+        #expect(try #require(regrouped(tabs([[1, 2, 3, 4], [5]]), homes: h, limit: 4)).map(\.paneIds) == [[2, 3, 4], [5, 1]])
+    }
+
+    @Test func aPaneLeftAloneIsNoLongerGrown() throws {
+        let out = try #require(regrouped(tabs([[2, 1], [3, 4, 5]], zoomed: true), homes: homes(["api": [2], "web": [1, 3, 4, 5]]), limit: 4))
+        #expect(out.map(\.zoomed) == [false, true])
+    }
+
+    @Test func foldersStandInTheOrderOfTheirPathsHoweverTheyWereOpened() {
+        let i = infos([
+            pane(1, "web", cwd: "/Users/example/work/web"), pane(2, "ply", cwd: "/Users/example/desk/ply/crates"), pane(3, "ply-site", cwd: "/Users/example/desk/ply-site"),
+            pane(4, "API", cwd: "/Users/example/work/API"), pane(5, "run10", cwd: "/Users/example/desk/run10"), pane(6, "run9", cwd: "/Users/example/desk/run9"),
+            pane(7, "example", cwd: "/Users/example"), pane(8, "ply", cwd: "/Users/example/desk/ply"),
+        ])
+        let f = folders(tabs: (1...8).map { [$0] }, homes: [], infos: i)
+        #expect(f.map(\.name) == ["example", "ply", "ply-site", "run9", "run10", "API", "web"], "a parent before its folders, names as Finder orders them")
+        #expect(f[1].screens == [1, 7], "a folder's own screens keep the order they were opened in")
+        #expect(f.next(newAt: "/Users/example/desk/quill").text == "4.1")
+        #expect(f.next(newAt: "/Users/example/zoo").text == "8.1")
+    }
+
+    @Test func anAgentThatGoesElsewhereMovesNoFolderInTheBar() {
+        let opened = infos([pane(1, "api", cwd: "/c/api"), pane(2, "web", cwd: "/c/web")])
+        let homes = [1, 2].map { home(of: opened[$0]!, on: "api") }
+        let gone = infos([pane(1, "zoo", cwd: "/c/zoo"), pane(2, "web", cwd: "/c/web")])
+        #expect(folders(tabs: [[1], [2]], homes: homes, infos: gone).map(\.name) == ["api", "web"])
     }
 
     @Test func numberingCarriesOnAcrossAFoldersScreens() {
@@ -71,7 +133,7 @@ struct FoldersTests {
     }
 
     @Test func onlyReadPanesFoldAway() {
-        let f = Folder(name: "ledger", screens: [0, 1, 2], panes: [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10]])
+        let f = Folder(name: "ledger", path: nil, screens: [0, 1, 2], panes: [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10]])
         let quiet: (PaneID) -> CellState = { _ in .yourTurn(planDone: false) }
         #expect(f.folded(limit: 10, focused: 1, state: quiet).isEmpty)
         #expect(f.folded(limit: 8, focused: 1, state: quiet) == [2, 3, 4])
@@ -148,7 +210,7 @@ struct FoldersTests {
     }
 
     @Test func anOverviewTooTallScrolls() {
-        let many = (0..<30).map { Folder(name: "f\($0)", screens: [$0], panes: [[PaneID($0)]]) }
+        let many = (0..<30).map { Folder(name: "f\($0)", path: nil, screens: [$0], panes: [[PaneID($0)]]) }
         let o = overview(many, in: CGSize(width: 900, height: 500))
         #expect(o.size.height > 500)
         #expect(o.panes.values.allSatisfy { $0.height >= overviewMinimum })

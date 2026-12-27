@@ -6,6 +6,8 @@ struct Loaded {
     var settings: Settings
     var workspaceId: UInt64
     var workspacePath: String
+    /// The tabs as plyd has them, in order; the fields below are the same by tab.
+    var layout: [Tab]
     var tabIds: [UInt64]
     var tabNames: [String]
     var tabs: [[PaneID]]
@@ -69,6 +71,7 @@ public final class AppModel: ObservableObject {
     var raising = false
     /// What each pane showed when the user stopped reading it.
     var marks: [PaneID: Mark] = [:]
+    private var pictures: [PaneID: Pictures] = [:]
     /// Panes read without being on screen.
     var peeks: [PaneID: DataConnection] = [:]
     var previews: [PaneID: TerminalView] = [:]
@@ -100,9 +103,11 @@ public final class AppModel: ObservableObject {
     private var noticeWork: DispatchWorkItem?
     private var scanning = false
     private var shownTab: UInt64?
+    /// Panes are moving to their folders' screens, so `tabs` is out of date.
+    private var placing = false
     private var entry: CGSize?
-    /// Each tab's folder, kept from when it was first known, so that an agent's `cd` moves nothing in the bar.
-    private(set) var homes: [UInt64: String] = [:]
+    /// Each pane's folder, kept from when it was first known, so that an agent's `cd` moves nothing.
+    private(set) var homes: [PaneID: Home] = [:]
     /// The tab last shown of each folder.
     private var lastScreen: [String: UInt64] = [:]
     private var hintWork: DispatchWorkItem?
@@ -120,7 +125,7 @@ public final class AppModel: ObservableObject {
     var zoomed: Bool { tabZoomed.indices.contains(active) && tabZoomed[active] }
     var focusedController: PaneController? { controllers.indices.contains(focused) ? controllers[focused] : nil }
     var allPanes: [Pane] { tabs.flatMap { $0 }.compactMap { infos[$0] } }
-    var bar: [Folder] { folders(tabs: tabs, homes: tabIds.map { homes[$0] }, infos: infos) }
+    var bar: [Folder] { folders(tabs: tabs, homes: tabs.map { $0.lazy.compactMap { self.homes[$0] }.first }, infos: infos) }
     var stages: [Stage] {
         guard let id = shownTab, !controllers.isEmpty else { return leaving }
         return leaving + [Stage(id: id, controllers: controllers, zoomed: zoomed ? focused : nil, entry: entry)]
@@ -178,7 +183,7 @@ public final class AppModel: ObservableObject {
         let tabs = layout.tabs.sorted { $0.position < $1.position }
         return Loaded(
             settings: settings, workspaceId: ws.id, workspacePath: ws.path,
-            tabIds: tabs.map(\.id), tabNames: tabs.map(\.name), tabs: tabs.map(\.paneIds),
+            layout: tabs, tabIds: tabs.map(\.id), tabNames: tabs.map(\.name), tabs: tabs.map(\.paneIds),
             focus: tabs.map { t in t.focusPaneId.flatMap { t.paneIds.firstIndex(of: $0) } ?? 0 },
             zoomed: tabs.map(\.zoomed),
             activeTab: layout.activeTabId.flatMap { id in tabs.firstIndex { $0.id == id } } ?? 0,
@@ -190,18 +195,23 @@ public final class AppModel: ObservableObject {
 
     func reload() {
         let control = control
-        background({ try AppModel.load(control) }) { [weak self] r in
-            guard let self else { return }
-            switch r {
-            case .success(let l): self.apply(l)
-            case .failure(let e):
-                Log.error("cannot load ply's tabs: \(e)")
-                self.show(notice: "\(e)")
-            }
+        background({ try AppModel.load(control) }) { [weak self] r in self?.loaded(r) }
+    }
+
+    private func loaded(_ r: Result<Loaded, Error>, placed: Bool = false) {
+        switch r {
+        case .success(let l): apply(l, placed: placed)
+        case .failure(let e):
+            Log.error("cannot load ply's tabs: \(e)")
+            show(notice: "\(e)")
         }
     }
 
-    private func apply(_ l: Loaded) {
+    /// Shows what plyd has, after moving every pane to its folder's screens; `placed` when that was just tried.
+    private func apply(_ l: Loaded, placed: Bool = false) {
+        homes = homes.filter { l.panes[$0.key] != nil }
+        settleHomes(l.layout, l.panes)
+        if !placed, !placing, let tabs = regrouped(l.layout, homes: homes, limit: maxPanesPerTab) { return place(tabs, l) }
         let shown = controllers.map(\.paneId)
         if settings.accent != l.settings.accent || !loadedOnce {
             palette = PlyKit.Palette(themeFor(l.settings))
@@ -224,12 +234,10 @@ public final class AppModel: ObservableObject {
         closings.removeAll { infos[$0.id] == nil }
         let hidden = closed.union(closings.map(\.id))
         tabs = tabs.map { $0.filter { !hidden.contains($0) } }
-        homes = homes.filter { tabIds.contains($0.key) }
-        settleTabs()
         if let id = pendingFocus, infos[id] != nil { dropForm() }
         if !loadedOnce {
             loadedOnce = true
-            showTab(l.activeTab)
+            showTab(pendingFocus.flatMap { id in tabs.firstIndex { $0.contains(id) } } ?? l.activeTab)
         } else if let i = tabs.firstIndex(of: shown), !shown.isEmpty {
             active = i
             shownTab = tabIds[i]
@@ -244,6 +252,36 @@ public final class AppModel: ObservableObject {
         settleCard()
     }
 
+    /// The images of a pane's prompts, kept while another tab is shown.
+    func pictures(of id: PaneID) -> Pictures {
+        if let p = pictures[id] { return p }
+        let p = Pictures { [control] label in
+            try control.request(.paneImage(paneId: id, number: label.number, prompt: label.prompt), as: ImageFile.self).path
+        }
+        pictures[id] = p
+        return p
+    }
+
+    /// Has plyd store `tabs`, which `l` holds in another arrangement, and shows them; the focus follows its pane.
+    private func place(_ tabs: [Tab], _ l: Loaded) {
+        placing = true
+        let front = loadedOnce ? focusedController?.paneId : l.tabs[safe: l.activeTab]?[safe: l.focus[l.activeTab]]
+        func tab(of id: PaneID, _ tabs: [Tab]) -> Int? { tabs.firstIndex { $0.paneIds.contains(id) } }
+        if let front, pendingFocus == nil, tab(of: front, l.layout) != tab(of: front, tabs) { pendingFocus = front }
+        let control = control
+        background({
+            do {
+                _ = try control.request(.layoutSave(workspaceId: l.workspaceId, layout: Layout(tabs: tabs, activeTabId: l.tabIds[safe: l.activeTab])))
+            } catch {
+                Log.warn("the panes stay where they are: \(error)")
+            }
+            return try AppModel.load(control)
+        }) { [weak self] r in
+            self?.placing = false
+            self?.loaded(r, placed: true)
+        }
+    }
+
     func onEvent(_ e: Event) {
         let id: PaneID
         switch e {
@@ -255,6 +293,7 @@ public final class AppModel: ObservableObject {
             turnStarted[pid] = nil
             since[pid] = nil
             marks[pid] = nil
+            pictures[pid] = nil
             round.forget(pid)
             reload()
             return
@@ -298,13 +337,16 @@ public final class AppModel: ObservableObject {
             infos[pid]?.progress = progress
             id = pid
         case .paneMeta(let m):
+            // It overtook the answer that names its pane.
+            guard infos[m.paneId] != nil else { return reload() }
             infos[m.paneId]?.modelSeen = m.model
             infos[m.paneId]?.cwd = m.cwd
             infos[m.paneId]?.branch = m.branch
             infos[m.paneId]?.project = m.project
             infos[m.paneId]?.gitWorktree = m.gitWorktree
             infos[m.paneId]?.worktreeSeen = m.worktree ?? infos[m.paneId]?.worktreeSeen
-            settleTabs()
+            let tabs = layoutNow().tabs
+            if settleHomes(tabs, infos), regrouped(tabs, homes: homes, limit: maxPanesPerTab) != nil { reload() }
             id = m.paneId
         default:
             return
@@ -312,8 +354,14 @@ public final class AppModel: ObservableObject {
         for c in controllers where c.paneId == id { c.info = infos[id] }
     }
 
-    private func settleTabs() {
-        for (i, id) in tabIds.enumerated() where homes[id] == nil { homes[id] = home(of: tabs[i], name: tabNames[i], infos: infos) }
+    /// Notes the folder of each pane plyd knows it of now; answers whether there was a new one.
+    @discardableResult
+    private func settleHomes(_ tabs: [Tab], _ infos: [PaneID: Pane]) -> Bool {
+        let before = homes.count
+        for t in tabs {
+            for id in t.paneIds where homes[id] == nil { homes[id] = infos[id].flatMap { home(of: $0, on: t.name) } }
+        }
+        return homes.count != before
     }
 
     private func note(_ p: Pane, was: PaneStatus, at: UInt64) {
@@ -539,6 +587,7 @@ public final class AppModel: ObservableObject {
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                if self.placing { return self.saveLayoutSoon() }
                 self.call(.layoutSave(workspaceId: ws, layout: self.layoutNow())) { r in
                     if case .failure(let e) = r { Log.warn("layout.save failed: \(e)") }
                 }

@@ -376,23 +376,8 @@ impl Registry {
                 (id, count(tab.panes.len()), false)
             }
             None => {
-                let row = TabRow {
-                    id: 0,
-                    workspace_id,
-                    name: tab_name.map_or_else(|| basename(cwd), str::to_owned),
-                    position: count(self.tabs_of(workspace_id).len()),
-                    focus_pane_id: None,
-                    zoomed: false,
-                };
-                let id = self.db.insert_tab(&row).map_err(store)?;
-                self.tabs.insert(
-                    id,
-                    TabState {
-                        row: TabRow { id, ..row },
-                        panes: Vec::new(),
-                    },
-                );
-                (id, 0, true)
+                let name = tab_name.map_or_else(|| basename(cwd), str::to_owned);
+                (self.add_tab(workspace_id, name).map_err(store)?, 0, true)
             }
         };
         let mut pane = Pane {
@@ -799,16 +784,17 @@ impl Registry {
         })
     }
 
-    /// Applies tab names, order, focus, zoom and pane placement; unnamed panes stay put after the named, empty tabs go.
+    /// Applies tab names, order, focus, zoom and pane placement; unnamed panes stay put after the named, empty tabs go, and a tab with id 0 is a new one.
     /// Fails with `not_found` for an unknown workspace, `bad_request` for a tab or pane outside it, a repeated pane or a tab of more than [`MAX_PANES_PER_TAB`]; a refusal changes nothing.
     pub fn save_layout(&mut self, workspace_id: u64, layout: &Layout) -> MethodResult<()> {
         self.require_workspace(workspace_id)?;
         let mut named = HashSet::new();
         for tab in &layout.tabs {
-            if !self
-                .tabs
-                .get(&tab.id)
-                .is_some_and(|t| t.row.workspace_id == workspace_id)
+            if tab.id != 0
+                && !self
+                    .tabs
+                    .get(&tab.id)
+                    .is_some_and(|t| t.row.workspace_id == workspace_id)
             {
                 return Err(refuse(
                     ErrorCode::BadRequest,
@@ -834,7 +820,29 @@ impl Registry {
                 }
             }
         }
+        for tab in &layout.tabs {
+            let staying = self
+                .tabs
+                .get(&tab.id)
+                .map_or(0, |t| t.panes.iter().filter(|p| !named.contains(p)).count());
+            let panes = tab.pane_ids.len() + staying;
+            if panes > MAX_PANES_PER_TAB {
+                return Err(refuse(
+                    ErrorCode::BadRequest,
+                    format!(
+                        "tab {} would hold {panes} panes; at most {MAX_PANES_PER_TAB}",
+                        tab.id
+                    ),
+                ));
+            }
+        }
         let store = |e: crate::Error| internal("cannot store the layout", &e);
+        let mut layout = layout.clone();
+        for tab in layout.tabs.iter_mut().filter(|t| t.id == 0) {
+            tab.id = self
+                .add_tab(workspace_id, tab.name.clone())
+                .map_err(store)?;
+        }
         let mut order: Vec<&Tab> = layout.tabs.iter().collect();
         order.sort_by_key(|t| t.position);
         let mut ids: Vec<u64> = order.iter().map(|t| t.id).collect();
@@ -851,15 +859,6 @@ impl Registry {
             let wanted = layout.tabs.iter().find(|t| t.id == *id);
             let mut panes: Vec<PaneId> = wanted.map(|t| t.pane_ids.clone()).unwrap_or_default();
             panes.extend(tab.panes.iter().filter(|p| !named.contains(p)));
-            if panes.len() > MAX_PANES_PER_TAB {
-                return Err(refuse(
-                    ErrorCode::BadRequest,
-                    format!(
-                        "tab {id} would hold {} panes; at most {MAX_PANES_PER_TAB}",
-                        panes.len()
-                    ),
-                ));
-            }
             lists.insert(*id, panes);
         }
         for id in &ids {
@@ -916,6 +915,23 @@ impl Registry {
             .collect();
         tabs.sort_by_key(|t| (t.row.position, t.row.id));
         tabs
+    }
+
+    /// An empty tab after the workspace's others.
+    fn add_tab(&mut self, workspace_id: u64, name: String) -> Result<u64> {
+        let row = TabRow {
+            id: 0,
+            workspace_id,
+            name,
+            position: count(self.tabs_of(workspace_id).len()),
+            focus_pane_id: None,
+            zoomed: false,
+        };
+        let id = self.db.insert_tab(&row)?;
+        let row = TabRow { id, ..row };
+        let panes = Vec::new();
+        self.tabs.insert(id, TabState { row, panes });
+        Ok(id)
     }
 
     fn leave_tab(&mut self, pane: &Pane) -> Result<()> {
@@ -1195,6 +1211,61 @@ mod tests {
             reg.save_layout(1, &bad).unwrap_err().code,
             ErrorCode::BadRequest
         );
+    }
+
+    #[test]
+    fn a_saved_layout_opens_new_tabs() {
+        let (mut reg, _) = registry();
+        let panes: Vec<PaneId> = (0..4)
+            .map(|_| shell(&mut reg, None, "/Users/example/one").id)
+            .collect();
+        let before = reg.layout(1).unwrap();
+        let tab = |name: &str, position, pane_ids: &[PaneId]| Tab {
+            id: 0,
+            name: name.to_owned(),
+            position,
+            pane_ids: pane_ids.to_vec(),
+            focus_pane_id: None,
+            zoomed: false,
+        };
+        let mut layout = Layout {
+            tabs: vec![
+                tab("two", 1, &panes[1..3]),
+                tab("three", 2, &panes[3..]),
+                before.tabs[0].clone(),
+            ],
+            active_tab_id: Some(before.tabs[0].id),
+        };
+        reg.save_layout(1, &layout).unwrap();
+        let saved = reg.layout(1).unwrap();
+        assert_eq!(
+            saved
+                .tabs
+                .iter()
+                .map(|t| (t.name.as_str(), t.pane_ids.clone(), t.focus_pane_id))
+                .collect::<Vec<_>>(),
+            [
+                ("one", vec![panes[0]], Some(panes[0])),
+                ("two", panes[1..3].to_vec(), Some(panes[1])),
+                ("three", vec![panes[3]], Some(panes[3])),
+            ]
+        );
+        assert!(saved.tabs.iter().all(|t| t.id != 0));
+        assert_eq!(saved.active_tab_id, before.active_tab_id);
+        assert_eq!(
+            reg.entry(panes[3]).unwrap().pane.tab_id,
+            saved.tabs[2].id,
+            "the pane knows its tab"
+        );
+
+        let fifth = shell(&mut reg, None, "/Users/example/one").id;
+        let before = reg.layout(1).unwrap();
+        layout.tabs = vec![tab("all", 0, &[&panes[..], &[fifth]].concat())];
+        assert_eq!(
+            reg.save_layout(1, &layout).unwrap_err().code,
+            ErrorCode::BadRequest
+        );
+        assert_eq!(reg.layout(1).unwrap(), before, "a refusal opens none");
     }
 
     #[test]

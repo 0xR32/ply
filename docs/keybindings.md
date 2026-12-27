@@ -19,7 +19,7 @@ These run from anywhere in the window. While the new-pane form or the overview i
 
 | Keys | What it does |
 |---|---|
-| ⌘N | Opens the new-pane form in the place the pane will have: on this screen, else on the folder's next screen with room, else on a new one. |
+| ⌘N | Opens the new-pane form in the place the pane will have: on this screen, else on the folder's next screen with room, else on a new one. Pick another folder in it, and the pane opens on that folder's screen. |
 | ⌘T | Opens the new-pane form for a pane on a screen of its own. |
 | ⌘E | Shows every pane at once, or goes back (see **The overview**). |
 | ⌘J | Focuses the pane that has waited longest for you (`waiting_permission` or `waiting_input`), then the one that finished longest ago while you were elsewhere, each once; after the last it returns to the pane you started from, unless you went elsewhere by hand on the way. The bar's pill does the same and says "Back to 1.1" when that is next. |
@@ -58,7 +58,14 @@ offer them yet.
 
 ## The mouse
 
-- **Folders and panes.** A click on a folder's name in the bar goes to it, a
+- **Folders and panes.** Every pane is on a screen of the folder it works in; one
+  that is not, such as an agent that moved to another project, goes there when ply
+  starts, and never while you work. The bar's folders stand in the order of their paths, as
+  Finder sorts names and a parent before what is in it, whatever order they were
+  opened in; a sign-in comes last. A folder keeps the path its first pane had when
+  plyd first knew its project, while a folder
+  opened between others moves the ones after it on by a digit. A folder's own panes stay in
+  the order of its screens, a new one last on its screen. A click on a folder's name in the bar goes to it, a
   click on one of its cells focuses that pane, and "+N", for the folder's other
   panes, opens the overview; the `+` after the folders does what ⌘T does. A click in a pane
   focuses it, and a double click on a pane's header grows or shrinks it. Dragging the top bar's empty space
@@ -73,8 +80,11 @@ offer them yet.
 - **Links.** ⌘-click on an http or https URL opens it in the default browser,
   even while the program reports the mouse. While ⌘ is held over a link it is
   underlined and the pointer is a hand.
+- **Images.** A click on an image under a prompt grows it over its pane; a click
+  or Esc puts it back, and neither reaches the program.
 - **The wheel** goes to a program that reports the mouse, sends arrow keys on
   the alternate screen, and otherwise scrolls ply's own view of the scrollback.
+  Lines that images pushed out at the top come back first.
 - **Dropped files** are typed into the pane they land on as escaped paths, and
   that pane takes focus.
 
@@ -82,7 +92,7 @@ offer them yet.
 
 ## What goes to the pty
 
-Everything that is not a ⌘ chord: Esc, Tab, ⇧Tab, Enter, every Ctrl chord,
+Everything that is not a ⌘ chord, but for the Esc that puts a grown image back: Esc, Tab, ⇧Tab, Enter, every Ctrl chord,
 every ⌥ chord, bare letters and digits, function keys, arrows. Presses and
 repeats are sent as KEY frames and plyd encodes them against the pane's modes
 (`keys.rs`, `docs/terminal.md`). A key typed into a scrolled-back pane returns

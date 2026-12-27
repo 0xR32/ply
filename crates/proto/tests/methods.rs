@@ -4,8 +4,9 @@
 
 use ply_proto::control::{
     AccountSwitchParams, Answer, Call, DaemonShutdownParams, Empty, ErrorCode, LayoutSaveParams,
-    METHODS, PaneAnswerParams, PaneCloseParams, PaneCreateParams, PaneRef, Request, Response,
-    SessionListParams, SettingsSetParams, ThemeSetParams, WorkspaceOpenParams, WorkspaceRef,
+    METHODS, PaneAnswerParams, PaneCloseParams, PaneCreateParams, PaneImageParams, PaneRef,
+    Request, Response, SessionListParams, SettingsSetParams, ThemeSetParams, WorkspaceOpenParams,
+    WorkspaceRef,
 };
 use ply_proto::pane::{Cli, Layout, Rgb, Settings, TerminalTheme};
 
@@ -49,6 +50,11 @@ fn method_table_matches_call() {
         }),
         Call::PaneResume(PaneRef { pane_id: 1 }),
         Call::PaneUpdate(Empty {}),
+        Call::PaneImage(PaneImageParams {
+            pane_id: 1,
+            number: 1,
+            prompt: None,
+        }),
         Call::SessionList(SessionListParams {
             workspace_id: 1,
             include_closed: true,

@@ -4,6 +4,7 @@ pub mod account;
 pub mod background;
 pub mod progress;
 pub mod settings;
+mod transcript;
 pub mod usage;
 
 use std::path::Path;
@@ -19,6 +20,7 @@ use crate::adapter::{
     push_prompt, str_field, utf8,
 };
 use crate::error::{Error, Result, invalid};
+use crate::image::{ImageLabel, PromptImage};
 use crate::install;
 use crate::meta::SessionMeta;
 use crate::version::CliVersion;
@@ -131,6 +133,10 @@ impl Adapter for ClaudeAdapter {
         Some(QUIET_TIMEOUT)
     }
 
+    fn prompt_image(&self, line: &str, label: &ImageLabel) -> Option<PromptImage> {
+        transcript::prompt_image(line, label)
+    }
+
     fn refusal(&self, output: &str) -> Option<Refusal> {
         let text: String = output.split_whitespace().collect();
         if text.contains("Noconversationfound") {
@@ -148,7 +154,7 @@ impl Adapter for ClaudeAdapter {
 
 const NPM_PACKAGE: &str = "@anthropic-ai/claude-code";
 
-/// Per-pane interpreter of Claude Code hook payloads (C3); Claude transcripts are never read (C4).
+/// Per-pane interpreter of Claude Code hook payloads (C3); it reads no transcript.
 #[derive(Debug, Clone, Default)]
 pub struct ClaudeSession {
     meta: SessionMeta,

@@ -1,0 +1,10 @@
+{
+  "t": "req",
+  "id": 34,
+  "m": "pane.image",
+  "p": {
+    "pane_id": 2,
+    "number": 1,
+    "prompt": "[Image #1] why is this exited"
+  }
+}

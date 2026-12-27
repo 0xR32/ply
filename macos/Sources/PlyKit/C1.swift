@@ -87,6 +87,7 @@ public enum Call: Sendable {
     case paneAnswer(paneId: PaneID, answer: Answer)
     case paneResume(paneId: PaneID)
     case paneUpdate
+    case paneImage(paneId: PaneID, number: UInt32, prompt: String?)
     case sessionList(workspaceId: UInt64, includeClosed: Bool)
     case themeSet(TerminalTheme)
     case layoutGet(workspaceId: UInt64)
@@ -110,6 +111,7 @@ public enum Call: Sendable {
         case .paneAnswer: "pane.answer"
         case .paneResume: "pane.resume"
         case .paneUpdate: "pane.update"
+        case .paneImage: "pane.image"
         case .sessionList: "session.list"
         case .themeSet: "theme.set"
         case .layoutGet: "layout.get"
@@ -149,6 +151,10 @@ public enum Call: Sendable {
             return .object(["pane_id": u(p), "answer": .string(answer.rawValue)])
         case .paneResume(let p):
             return .object(["pane_id": u(p)])
+        case let .paneImage(p, number, prompt):
+            var o: [String: JSONValue] = ["pane_id": u(p), "number": u(UInt64(number))]
+            if let prompt { o["prompt"] = .string(prompt) }
+            return .object(o)
         case let .sessionList(w, closed):
             return .object(["workspace_id": u(w), "include_closed": .bool(closed)])
         case .themeSet(let theme):

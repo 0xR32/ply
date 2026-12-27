@@ -13,6 +13,7 @@ use serde_json::Value;
 use crate::claude::ClaudeAdapter;
 use crate::codex::CodexAdapter;
 use crate::error::{Error, Result, json};
+use crate::image::{ImageLabel, PromptImage};
 use crate::meta::SessionMeta;
 use crate::version::CliVersion;
 
@@ -301,6 +302,9 @@ pub trait Adapter: Send + Sync {
 
     /// Why the CLI ended instead of resuming a session, read from what it printed (`output`, which a terminal may have wrapped); `None` when it gave another reason.
     fn refusal(&self, output: &str) -> Option<Refusal>;
+
+    /// The image `label` names, when `line` of the CLI's session file holds the prompt it is in; `None` for every other line, one still being written included.
+    fn prompt_image(&self, line: &str, label: &ImageLabel) -> Option<PromptImage>;
 
     /// Whether `signal` is the CLI confirming it took a prompt typed into it: the pane's session then has a turn to resume, and its input is empty again.
     fn acknowledges_prompt(&self, signal: &StatusSignal) -> bool;

@@ -44,6 +44,7 @@ pub mod config;
 pub mod daemon;
 pub mod db;
 mod error;
+pub mod images;
 pub mod launchd;
 pub mod lock;
 pub mod login;
