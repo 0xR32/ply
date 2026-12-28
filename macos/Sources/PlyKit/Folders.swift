@@ -39,6 +39,27 @@ public func home(of p: Pane, on tab: String) -> Home? {
     return (p.project ?? (p.cwd == "/" ? "/" : nil)).map { Home(name: $0, path: p.cwd) }
 }
 
+extension Pane {
+    /// Whether going to `cwd` is the user's doing (`/cd`): an agent changes its folder only during a turn.
+    public func isSent(to cwd: String) -> Bool { cli != .shell && status == .idle && cwd != self.cwd }
+}
+
+/// `homes` after every pane whose turn is over followed its folder, nil when none did; one on the tab `shown` waits until another is. Those `sent` there by the user go at once.
+public func followed(_ tabs: [Tab], homes: [PaneID: Home], infos: [PaneID: Pane], shown: Int, sent: Set<PaneID>, limit: Int) -> [PaneID: Home]? {
+    var out = homes
+    for t in tabs {
+        for id in t.paneIds {
+            let now = sent.contains(id)
+            guard let p = infos[id], now || [.idle, .exited, .lost].contains(p.status), let h = home(of: p, on: t.name), let was = homes[id], h.name != was.name else { continue }
+            var next = out
+            next[id] = h
+            if !now, let moved = regrouped(tabs, homes: next, limit: limit), tabs.indices.contains(shown), !Set(moved[shown].paneIds).isSuperset(of: tabs[shown].paneIds) { continue }
+            out = next
+        }
+    }
+    return out == homes ? nil : out
+}
+
 /// The tabs with every pane on a screen of its own folder, nil when all are: one that is not goes to its folder's first screen with room, else to a new one (id 0). A tab belongs to the folder of most of its panes, on a tie the first's; nil too while a pane's home is unknown, since it may decide that.
 public func regrouped(_ tabs: [Tab], homes: [PaneID: Home], limit: Int) -> [Tab]? {
     guard tabs.allSatisfy({ $0.paneIds.allSatisfy { homes[$0] != nil } }) else { return nil }

@@ -26,7 +26,7 @@ use crate::meta::SessionMeta;
 use crate::version::CliVersion;
 
 use self::progress::TodoState;
-use self::settings::{SETTINGS_FILE, claude_settings_json};
+use self::settings::{SETTINGS_FILE, STATUS_LINE_EVENT, claude_settings_json};
 
 /// Oldest supported Claude Code: the version ADR-0003's evidence covers, not a known lower bound.
 pub const MIN_VERSION: CliVersion = CliVersion::new(2, 1, 282);
@@ -162,6 +162,7 @@ pub struct ClaudeSession {
     progress: Option<Progress>,
     background: bool,
     attached: bool,
+    project: Option<String>,
     stats: SessionStats,
 }
 
@@ -196,6 +197,9 @@ impl ClaudeSession {
             .as_deref()
             .or_else(|| str_field(payload, "hook_event_name"))
             .ok_or_else(|| invalid("Claude hook payload", "no event name"))?;
+        if event == STATUS_LINE_EVENT {
+            return Ok(self.on_status_line(payload));
+        }
         let source = str_field(payload, "source").filter(|_| event == "SessionStart");
         // Claude Code's agent list, which moving a session to the background opens, keeps an empty session ready in the pane.
         if source == Some("startup") && self.meta.session_ref.is_some() {
@@ -274,6 +278,26 @@ impl ClaudeSession {
             _ => self.stats.unknown_hook_events += 1,
         }
         Ok(signals)
+    }
+
+    /// `/cd` fires no hook, but the status line's `project_dir` changes with it, which the agent's own `cd` leaves alone.
+    fn on_status_line(&mut self, payload: &Value) -> Vec<AdapterSignal> {
+        let Some(project) = payload
+            .get("workspace")
+            .and_then(|w| str_field(w, "project_dir"))
+            .filter(|_| str_field(payload, "session_id") == self.meta.session_ref.as_deref())
+        else {
+            return Vec::new();
+        };
+        let before = self.project.replace(project.to_owned());
+        if before.is_none_or(|b| b == project) {
+            return Vec::new();
+        }
+        let mut signals = vec![AdapterSignal::Moved(project.to_owned())];
+        if self.meta.set_cwd(project) {
+            signals.push(AdapterSignal::Meta(self.meta.clone()));
+        }
+        signals
     }
 
     fn update_meta(&mut self, event: &str, payload: &Value) -> bool {

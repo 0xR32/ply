@@ -77,6 +77,8 @@ pub struct SessionMetaRecord {
     pub cwd: String,
     /// The Codex version that wrote the file, when recorded.
     pub cli_version: Option<String>,
+    /// The thread the user forked this one from, as `/cd` does; not set for a subagent's.
+    pub forked_from: Option<String>,
 }
 
 /// Per-turn settings; ply reads the model the turn runs on (spec 6.5).
@@ -158,6 +160,10 @@ pub fn parse_record(line: &[u8]) -> Result<RolloutRecord> {
                 thread_id: thread_id.to_owned(),
                 cwd: cwd.to_owned(),
                 cli_version: str_field(&p, "cli_version").map(str::to_owned),
+                // A subagent's `source` is an object.
+                forked_from: str_field(&p, "source")
+                    .and_then(|_| str_field(&p, "forked_from_id"))
+                    .map(str::to_owned),
             }))
         }
         "turn_context" => {
@@ -397,16 +403,20 @@ pub struct RolloutCandidate {
     pub created: SystemTime,
     /// `session_meta.cwd` from its first record.
     pub cwd: String,
+    /// [`SessionMetaRecord::forked_from`] of its first record.
+    pub forked_from: Option<String>,
 }
 
-/// Pre-notify discovery (spec 6.2, R28): the newest candidate created at or after `spawned_at` whose cwd equals `cwd`.
-pub fn pick_rollout_by_cwd<'a>(
+/// Pre-notify discovery (spec 6.2, R28): the newest candidate created at or after `spawned_at` whose cwd equals `cwd` or which is a fork of `thread`, whatever its cwd.
+pub fn pick_rollout<'a>(
     candidates: &'a [RolloutCandidate],
     spawned_at: SystemTime,
     cwd: &str,
+    thread: Option<&str>,
 ) -> Option<&'a RolloutCandidate> {
+    let fork = |c: &RolloutCandidate| thread.is_some() && c.forked_from.as_deref() == thread;
     candidates
         .iter()
-        .filter(|c| c.created >= spawned_at && c.cwd == cwd)
+        .filter(|c| c.created >= spawned_at && (c.cwd == cwd || fork(c)))
         .max_by_key(|c| c.created)
 }

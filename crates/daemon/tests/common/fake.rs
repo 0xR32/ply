@@ -13,6 +13,7 @@
 //! | `statusline <json>` | pipes `<json>` into its `--settings` file's `statusLine` command, as Claude Code does, and writes what it prints to `$HOME/fake-statusline.out` | — |
 //! | `session` | — | creates `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<ts>-<thread>.jsonl` with its `session_meta` |
 //! | `newthread <thread>` | — | switches to another thread, as `/new` does, and creates its rollout like `session` |
+//! | `cd <thread> <folder>` | — | forks its thread into `<folder>` as `<thread>`, as `/cd` does, and creates the fork's rollout |
 //! | `record <json>` | — | appends one record line to the current rollout |
 //! | `turn <subtype> <turn id>` | — | appends an `event_msg` record (`task_started`, `task_complete`, `turn_aborted`) |
 //! | `notify [thread]` | — | runs the `-c notify=[…]` program with an `agent-turn-complete` payload for `thread` (default its own) |

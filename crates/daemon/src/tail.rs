@@ -7,8 +7,9 @@
 //! `session_meta.cwd` is the pane's directory and that no other pane follows. Bound, it reads the file from the start
 //! by offset. It switches to another file when a notify names another thread whose rollout exists, or when, within
 //! [`REDISCOVER_WINDOW`] of an Enter the pane asked about ([`Tailer::rediscover`]), a new unclaimed rollout of the
-//! pane's directory appears: that is `/new` or `/clear` starting a thread (R49). A file that shrinks or is replaced is
-//! read again from the start.
+//! pane's directory appears: that is `/new` or `/clear` starting a thread (R49). So does one of any directory that the
+//! user forked from the bound thread, as `/cd` does, and the pane's directory is that one's from then on. A file that
+//! shrinks or is replaced is read again from the start.
 //!
 //! Lines go to the pane's agent on a channel of [`TAIL_QUEUE`] messages that the pane task reads last, after its pty
 //! output, commands and timers (I4): [`TailMsg::Switched`] when another file starts, then [`TailMsg::Lines`] batches
@@ -37,7 +38,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use ply_agents::codex::rollout::{
-    LineBuffer, MAX_LINE_BYTES, RolloutCandidate, RolloutRecord, parse_record, pick_rollout_by_cwd,
+    LineBuffer, MAX_LINE_BYTES, RolloutCandidate, RolloutRecord, parse_record, pick_rollout,
     plyd_reads, rollout_thread_id,
 };
 use ply_proto::pane::PaneId;
@@ -219,6 +220,13 @@ struct Bound {
     history: bool,
 }
 
+/// Where a rollout's thread runs and the thread it was forked from, from its first record.
+#[derive(Clone)]
+struct Origin {
+    cwd: String,
+    forked_from: Option<String>,
+}
+
 struct TailState {
     sessions: PathBuf,
     cwd: String,
@@ -228,7 +236,7 @@ struct TailState {
     wanted: Vec<String>,
     since: Option<(SystemTime, Instant)>,
     requests: Arc<Mutex<Requests>>,
-    first_lines: HashMap<PathBuf, Option<String>>,
+    first_lines: HashMap<PathBuf, Option<Origin>>,
     last_walk: Option<Instant>,
     bound: Option<Bound>,
     pane_id: PaneId,
@@ -313,13 +321,12 @@ impl TailState {
                 return true;
             }
         };
-        let thread = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(rollout_thread_id)
-            .map(str::to_owned);
+        let thread = thread_of(&path).map(str::to_owned);
         let history = (thread.is_some() && thread == self.resumed) || self.predates_spawn(&path);
         if let Some(old) = self.bound.take() {
+            if let Some(origin) = self.origin(&path) {
+                self.cwd = origin.cwd;
+            }
             tracing::info!(pane_id = self.pane_id, from = %old.path.display(), to = %path.display(), "Codex started another thread; following its rollout");
             self.shared.release_rollout(&old.path);
             self.resumed = None;
@@ -414,20 +421,22 @@ impl TailState {
             if created < after || self.shared.rollout_claimed(path) {
                 continue;
             }
-            let Some(cwd) = self.first_line_cwd(path) else {
+            let Some(origin) = self.origin(path) else {
                 continue;
             };
             candidates.push(RolloutCandidate {
                 path: path.clone(),
                 created,
-                cwd,
+                cwd: origin.cwd,
+                forked_from: origin.forked_from,
             });
         }
-        pick_rollout_by_cwd(&candidates, after, &self.cwd).map(|c| c.path.clone())
+        let thread = self.bound.as_ref().and_then(|b| thread_of(&b.path));
+        pick_rollout(&candidates, after, &self.cwd, thread).map(|c| c.path.clone())
     }
 
-    /// The canonical `session_meta.cwd` of the file's first line; files without a complete first line are retried later.
-    fn first_line_cwd(&mut self, path: &Path) -> Option<String> {
+    /// What the file's first line, its `session_meta`, says; files without a complete first line are retried later.
+    fn origin(&mut self, path: &Path) -> Option<Origin> {
         if let Some(known) = self.first_lines.get(path) {
             return known.clone();
         }
@@ -450,16 +459,19 @@ impl TailState {
         if line.pop() != Some(b'\n') {
             return None;
         }
-        let cwd = match parse_record(&line) {
-            Ok(RolloutRecord::SessionMeta(meta)) => Some(canonical(&meta.cwd)),
+        let origin = match parse_record(&line) {
+            Ok(RolloutRecord::SessionMeta(meta)) => Some(Origin {
+                cwd: canonical(&meta.cwd),
+                forked_from: meta.forked_from,
+            }),
             Ok(_) => None,
             Err(e) => {
                 tracing::debug!(pane_id = self.pane_id, rollout = %path.display(), error = %e, "a rollout without a readable session_meta");
                 None
             }
         };
-        self.first_lines.insert(path.to_path_buf(), cwd.clone());
-        cwd
+        self.first_lines.insert(path.to_path_buf(), origin.clone());
+        origin
     }
 
     /// Reads the bound file from its start again when it shrank below what was read or another file replaced it.
@@ -567,6 +579,10 @@ pub(crate) fn rollout_of(pane_id: PaneId, sessions: &Path, thread: &str) -> Opti
 }
 
 /// The first file in `files` whose thread is one of `threads`.
+fn thread_of(rollout: &Path) -> Option<&str> {
+    rollout.file_name()?.to_str().and_then(rollout_thread_id)
+}
+
 fn named(threads: &[String], files: &[(PathBuf, String)]) -> Option<PathBuf> {
     files
         .iter()

@@ -357,8 +357,13 @@ of one project, in the order of their paths (`folders` in PlyKit's
 said which project each pane is in, at the app's start or after a pane opened, one
 on another folder's tab goes to its folder's first tab with room, else to a new
 one, with one `layout.save` (`regrouped`). A tab mixed before belongs to the
-folder most of its panes are in. After that a pane stays while the app runs,
-also when its agent moves to another directory; the header follows the agent. Two repositories whose folders
+folder most of its panes are in. A pane whose agent moves to another project
+follows it once its turn is over (`followed`), half a second after the last key,
+click or turn, and never while a place is being picked with ⌘, the overview or
+the new-pane form. A pane on the tab in view waits until another tab is shown,
+unless the user sent it away: an agent changes its folder only during a turn, so
+a change at rest is a `/cd` (`isSent`), and the pane goes to its folder's tab at
+once, with the view and the keyboard when it had them. Two repositories whose folders
 have the same name share an item, and a sign-in's tab has its own. An item holds
 a cell for each pane, grouped by tab, and the tabs are the folder's screens. A
 cell's picture says whether the pane needs you, runs (filled by the plan's

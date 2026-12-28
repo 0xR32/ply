@@ -439,6 +439,27 @@ async fn background_session(shared: &Shared, pane_id: PaneId) -> Option<String> 
     }
 }
 
+/// The pane's session moved to `cwd`: it relaunches there, without the worktree option.
+pub fn moved(shared: &Shared, pane_id: PaneId, cwd: String) {
+    let stored = stored_launch(shared, pane_id).and_then(|spec| {
+        let spec = LaunchSpec {
+            cwd,
+            worktree: None,
+            ..spec
+        };
+        write_launch(shared, pane_id, spec, &[]).map_err(|e| e.msg)
+    });
+    if let Err(e) = stored {
+        tracing::warn!(pane_id, error = %e, "the session will resume in the directory it was moved from");
+    }
+}
+
+fn stored_launch(shared: &Shared, pane_id: PaneId) -> Result<LaunchSpec, String> {
+    let bytes = std::fs::read(shared.paths.pane_dir(pane_id).join(LAUNCH_FILE))
+        .map_err(|e| e.to_string())?;
+    LaunchSpec::from_json(&bytes).map_err(|e| e.to_string())
+}
+
 /// Launches the pane's next process from its `launch.json`: its CLI as `from` says, or a login shell.
 async fn relaunch(
     shared: &Arc<Shared>,
@@ -447,11 +468,7 @@ async fn relaunch(
     from: &Start,
 ) -> MethodResult<()> {
     let pane_id = pane.id;
-    let dir = shared.paths.pane_dir(pane_id);
-    let stored = std::fs::read(dir.join(LAUNCH_FILE))
-        .map_err(|e| e.to_string())
-        .and_then(|bytes| LaunchSpec::from_json(&bytes).map_err(|e| e.to_string()));
-    let stored = match stored {
+    let stored = match stored_launch(shared, pane_id) {
         Ok(spec) => spec,
         Err(e) => {
             tracing::warn!(pane_id, error = %e, "no usable launch.json to resume from");
@@ -463,11 +480,21 @@ async fn relaunch(
     };
     wait_palette(shared, Some(pane_id)).await?;
     let settings = shared.registry().settings();
+    let cwd = if stored.cli == Cli::Claude {
+        // The pane's own is wherever the agent's last command went.
+        &stored.cwd
+    } else {
+        &pane.cwd
+    };
+    let cwd = Path::new(cwd)
+        .ancestors()
+        .find(|dir| dir.is_dir())
+        .unwrap_or(Path::new("/"));
     let (spec, version) = if stored.cli != Cli::Shell {
         let (program, version) = resolve_program(shared, Some(pane_id), stored.cli).await?;
         let options = LaunchOptions {
             program: &program,
-            cwd: Path::new(&stored.cwd),
+            cwd,
             settings: &settings,
             worktree: stored.worktree.as_deref(),
             resume: pane
@@ -485,17 +512,6 @@ async fn relaunch(
             version,
         )
     } else {
-        let cwd = [pane.cwd.as_str(), stored.cwd.as_str()]
-            .into_iter()
-            .map(Path::new)
-            .find(|dir| dir.is_dir())
-            .ok_or_else(|| {
-                tracing::warn!(pane_id, cwd = %pane.cwd, "no directory left to reopen the pane in");
-                refuse(
-                    ErrorCode::SpawnFailed,
-                    format!("{} no longer exists", pane.cwd),
-                )
-            })?;
         let login = shared.login.get();
         let options = LaunchOptions {
             program: &login.shell,
@@ -508,6 +524,9 @@ async fn relaunch(
         };
         (build_launch(shared, pane_id, Cli::Shell, &options)?, None)
     };
+    if spec.cli != Cli::Claude {
+        shared.registry().set_cwd(pane_id, &spec.cwd);
+    }
     shared.set_status(pane_id, initial_status(spec.cli), None);
     if handle
         .send(PaneCmd::Launch(Box::new(spec.clone())))

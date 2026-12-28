@@ -174,6 +174,7 @@ pub fn toml_string(s: &str) -> String {
 pub struct CodexSession {
     meta: SessionMeta,
     bound: Option<String>,
+    resumed: Option<String>,
     pending_turns: Vec<String>,
     switched: bool,
     turn: Option<String>,
@@ -192,6 +193,7 @@ impl CodexSession {
         Self {
             meta,
             bound: spec.resume.clone(),
+            resumed: spec.resume.clone(),
             ..Self::default()
         }
     }
@@ -199,6 +201,11 @@ impl CodexSession {
     /// The thread whose rollout this pane follows: the first `session_meta` it was fed, or the resumed thread.
     pub fn bound_thread(&self) -> Option<&str> {
         self.bound.as_deref()
+    }
+
+    /// Whether a record says where this process runs: the past of the thread it was started on does not, plyd chose the directory.
+    fn places(&self, history: bool) -> bool {
+        !history || self.resumed.is_none() || self.bound != self.resumed
     }
 
     /// Keeps a notify's thread until a rollout names it; the title-generation turn's thread never gets one (R28).
@@ -245,6 +252,11 @@ impl CodexSession {
                 let switched = std::mem::take(&mut self.switched);
                 let rebind = self.bound.as_ref().is_some_and(|b| *b != meta.thread_id)
                     && (switched || self.pending_turns.contains(&meta.thread_id));
+                let forked = rebind && meta.forked_from.is_some() && meta.forked_from == self.bound;
+                let elsewhere = self.meta.cwd.as_ref() != Some(&meta.cwd);
+                if forked && elsewhere && self.turn.is_none() {
+                    signals.push(status(StatusSignal::NoTurnStarted));
+                }
                 if rebind {
                     self.bound = Some(meta.thread_id.clone());
                     self.turn = None;
@@ -256,10 +268,13 @@ impl CodexSession {
                 if *thread != meta.thread_id {
                     return Ok(signals);
                 }
-                let changed =
-                    self.meta.set_session_ref(&meta.thread_id) | self.meta.set_cwd(&meta.cwd);
+                let changed = self.meta.set_session_ref(&meta.thread_id)
+                    | (self.places(history) && self.meta.set_cwd(&meta.cwd));
                 if changed {
                     signals.push(AdapterSignal::Meta(self.meta.clone()));
+                }
+                if forked {
+                    signals.push(AdapterSignal::Continues);
                 }
                 if self.pending_turns.contains(&meta.thread_id) {
                     signals.push(status(StatusSignal::TurnComplete));
@@ -271,7 +286,7 @@ impl CodexSession {
                 if let Some(model) = &context.model {
                     changed |= self.meta.set_model(model);
                 }
-                if let Some(cwd) = &context.cwd {
+                if let Some(cwd) = context.cwd.as_ref().filter(|_| self.places(history)) {
                     changed |= self.meta.set_cwd(cwd);
                 }
                 if changed {

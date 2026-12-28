@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use ply_agents::codex::notify::NotifyPayload;
 use ply_agents::codex::rollout::{
     FramedLine, LineBuffer, MAX_LINE_BYTES, RolloutCandidate, RolloutRecord, TurnEvent,
-    parse_record, parse_update_plan, pick_rollout_by_cwd, plyd_reads, rollout_thread_id,
+    parse_record, parse_update_plan, pick_rollout, plyd_reads, rollout_thread_id,
 };
 use ply_agents::plan::ItemStatus;
 use ply_agents::{
@@ -246,6 +246,79 @@ fn a_resumed_threads_history_binds_and_reports_but_starts_and_ends_no_turn() {
         s.handle(AgentEvent::RolloutLine(&event("task_complete", "t10")))
             .unwrap(),
         [TURN_COMPLETE]
+    );
+}
+
+#[test]
+fn a_resumed_threads_past_does_not_say_where_the_process_runs_now() {
+    let meta = |thread: &str, cwd: &str| {
+        json!({"type": "session_meta", "payload": {"id": thread, "cwd": cwd}})
+            .to_string()
+            .into_bytes()
+    };
+    let turn = |cwd: &str| {
+        json!({"type": "turn_context", "payload": {"cwd": cwd}})
+            .to_string()
+            .into_bytes()
+    };
+    let mut s = session(Some(REAL_THREAD));
+    for past in [meta(REAL_THREAD, "/example/first"), turn("/example/gone")] {
+        s.handle(AgentEvent::RolloutHistory(&past)).unwrap();
+        assert_eq!(s.meta().cwd.as_deref(), Some("/example/workspace"));
+    }
+    s.handle(AgentEvent::RolloutLine(&turn("/example/next")))
+        .unwrap();
+    assert_eq!(s.meta().cwd.as_deref(), Some("/example/next"));
+
+    let other = "00000000-0000-7000-8000-00000000000b";
+    s.handle(AgentEvent::RolloutSwitched).unwrap();
+    s.handle(AgentEvent::RolloutHistory(&meta(other, "/example/other")))
+        .unwrap();
+    assert_eq!(
+        s.meta().cwd.as_deref(),
+        Some("/example/other"),
+        "a thread picked inside Codex brings its folder along"
+    );
+}
+
+#[test]
+fn a_thread_forked_into_another_folder_goes_on_there_and_no_turn_has_started() {
+    let meta = |thread: &str, from: Option<&str>, cwd: &str| {
+        json!({"type": "session_meta", "payload": {"id": thread, "forked_from_id": from, "cwd": cwd, "source": "cli"}})
+            .to_string()
+            .into_bytes()
+    };
+    let ids = ["a", "b", "c", "d"].map(|n| format!("00000000-0000-7000-8000-00000000000{n}"));
+    let mut s = session(None);
+    let mut switch = |line: Vec<u8>| {
+        s.handle(AgentEvent::RolloutSwitched).unwrap();
+        s.handle(AgentEvent::RolloutLine(&line)).unwrap()
+    };
+    switch(meta(&ids[0], None, "/example/workspace"));
+    let signals = switch(meta(&ids[1], Some(&ids[0]), "/example/moved"));
+    assert!(
+        matches!(signals.as_slice(), [AdapterSignal::Status(StatusSignal::NoTurnStarted), AdapterSignal::Meta(m), AdapterSignal::Continues]
+            if m.cwd.as_deref() == Some("/example/moved") && m.session_ref.as_deref() == Some(&ids[1])),
+        "{signals:?}"
+    );
+    let signals = switch(meta(&ids[2], Some(&ids[1]), "/example/moved"));
+    assert!(
+        matches!(
+            signals.as_slice(),
+            [AdapterSignal::Meta(_), AdapterSignal::Continues]
+        ),
+        "a fork in the same folder may be the start of a prompt: {signals:?}"
+    );
+    let started =
+        json!({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}});
+    switch(started.to_string().into_bytes());
+    let signals = switch(meta(&ids[3], Some(&ids[2]), "/example/workspace"));
+    assert!(
+        matches!(
+            signals.as_slice(),
+            [AdapterSignal::Meta(_), AdapterSignal::Continues]
+        ),
+        "a running turn goes on: {signals:?}"
     );
 }
 
@@ -492,22 +565,41 @@ fn rollout_file_names_yield_their_thread() {
 }
 
 #[test]
-fn cwd_discovery_takes_the_newest_rollout_after_spawn() {
+fn discovery_takes_the_newest_rollout_of_the_folder_or_fork_of_the_thread_after_spawn() {
     let spawn = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-    let at = |s: u64, cwd: &str, name: &str| RolloutCandidate {
+    let at = |s: u64, cwd: &str, name: &str, from: Option<&str>| RolloutCandidate {
         path: PathBuf::from(name),
         created: SystemTime::UNIX_EPOCH + Duration::from_secs(s),
         cwd: cwd.into(),
+        forked_from: from.map(str::to_owned),
     };
     let candidates = [
-        at(900, "/example/workspace", "before-spawn"),
-        at(1_010, "/example/workspace", "first"),
-        at(1_020, "/example/other", "other-cwd"),
-        at(1_030, "/example/workspace", "newest"),
+        at(900, "/example/workspace", "before-spawn", None),
+        at(1_010, "/example/workspace", "first", None),
+        at(1_020, "/example/other", "other-cwd", None),
+        at(1_030, "/example/workspace", "newest", None),
+        at(1_040, "/example/moved", "fork", Some(REAL_THREAD)),
     ];
-    let pick = pick_rollout_by_cwd(&candidates, spawn, "/example/workspace").unwrap();
-    assert_eq!(pick.path, PathBuf::from("newest"));
-    assert!(pick_rollout_by_cwd(&candidates, spawn, "/example/none").is_none());
+    let pick = |cwd: &str, thread: Option<&str>| {
+        pick_rollout(&candidates, spawn, cwd, thread).map(|c| c.path.to_str().unwrap())
+    };
+    assert_eq!(pick("/example/workspace", None), Some("newest"));
+    assert_eq!(pick("/example/none", None), None);
+    assert_eq!(pick("/example/workspace", Some(REAL_THREAD)), Some("fork"));
+    assert_eq!(pick("/example/workspace", Some("another")), Some("newest"));
+}
+
+#[test]
+fn only_a_fork_the_user_made_names_the_thread_it_came_from() {
+    let from = |source: Value| {
+        let line = json!({"type": "session_meta", "payload": {"id": "a", "cwd": "/example", "forked_from_id": REAL_THREAD, "source": source}}).to_string();
+        match parse_record(line.as_bytes()).unwrap() {
+            RolloutRecord::SessionMeta(m) => m.forked_from,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(from(json!("cli")).as_deref(), Some(REAL_THREAD));
+    assert_eq!(from(json!({"subagent": {"thread_spawn": {}}})), None);
 }
 
 #[test]

@@ -334,6 +334,43 @@ fn worktree_label_and_cwd_come_from_the_reported_cwd() {
 }
 
 #[test]
+fn a_status_line_tells_where_the_user_moved_the_session_and_nothing_else() {
+    let mut s = session();
+    feed(&mut *s, "SessionStart", "SessionStart.json");
+    let own = "00000000-0000-4000-8000-000000000000";
+    let mut report = |session: &str, project: &str, cwd: &str| {
+        let payload = json!({"session_id": session, "cwd": cwd,
+            "workspace": {"current_dir": cwd, "project_dir": project}});
+        let signals = s
+            .handle(AgentEvent::Hook(&envelope("StatusLine", payload)))
+            .unwrap();
+        (signals, s.meta().cwd.clone().unwrap())
+    };
+    let first = "/Users/example/ply-scratch/s2b/project2";
+    let (signals, cwd) = report(own, first, "/Users/example/ply-scratch/s2b/project2/sub");
+    assert!(signals.is_empty(), "the hooks tell where the agent works");
+    assert_eq!(cwd, first);
+
+    let moved = "/Users/example/moved";
+    let (signals, cwd) = report(own, moved, moved);
+    assert!(
+        matches!(signals.as_slice(), [AdapterSignal::Moved(to), AdapterSignal::Meta(m)]
+            if to == moved && m.cwd.as_deref() == Some(moved)),
+        "{signals:?}"
+    );
+    assert_eq!(cwd, moved);
+    assert!(report(own, moved, moved).0.is_empty(), "it repeats itself");
+    let other = "00000000-0000-4000-8000-00000000000b";
+    assert!(
+        report(other, "/Users/example/else", "/Users/example/else")
+            .0
+            .is_empty(),
+        "another session's status line is not this pane's"
+    );
+    assert_eq!(s.stats().unknown_hook_events, 0);
+}
+
+#[test]
 fn a_cleared_session_replaces_the_session_id() {
     let mut s = session();
     feed(&mut *s, "SessionStart", "SessionStart.json");

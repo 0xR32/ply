@@ -93,19 +93,21 @@ writes to the machine.
 A rebuilt plyd runs only once the running one stops: plyd has no idle exit, and `install-agent` never boots out an
 agent whose plyd holds the lock. The app does not compare builds; plyd's build id (`welcome.daemon_version` and
 `plyd --version`, `<version>+<commit>`, stamped by `crates/daemon/build.rs`) says which one runs. So build first
-(`cargo build --release -p ply-daemon -p ply-hook`), stop the running plyd, and start the app again: it starts plyd
-only when it starts, and after an outage it reconnects to whatever answers.
+(`cargo build --release -p ply-daemon -p ply-hook`), then restart plyd. The app starts one only when it starts itself or
+is told to; after an outage it reconnects to whatever answers.
 
+- **In the app**, "Restart plyd" at the top bar's right end stops the running plyd with SIGTERM, waits until it is gone and
+  starts the app's own (`Launcher.restartPlyd`). It asks first when that ends a turn or a shell (`restartStops`). launchd
+  starts a job again no sooner than 10 s after its last start, so a second restart right after the first takes that long.
 - **From a shell**, with the app open or not: `launchctl kill TERM gui/$(id -u)/dev.ply.app.plyd` stops the
   LaunchAgent's plyd cleanly (a SIGTERM stop exits 0, so launchd does not restart it), and
   `kill $(cat "$PLY_HOME/plyd.lock")` one under `PLY_HOME`. Running agents lose their pty with the old plyd and come
   back `lost`, which the new plyd resumes at its start (`resume_sessions_on_start`); shells reopen by themselves.
   `install-agent` names the `launchctl` line when it leaves a running plyd's changed plist alone.
-- **Over C1**, `daemon.shutdown` does the same, and with `kill_panes: true` stops every pane's process first; the app
-  has no command for it yet.
+- **Over C1**, `daemon.shutdown` does the same, and with `kill_panes: true` stops every pane's process first.
 
 A newly installed bundle is the same case: while the previous build's plyd still runs, the bundle's app talks to it;
-stop it and open the app again to hand the LaunchAgent to the bundle's plyd.
+"Restart plyd" hands the LaunchAgent to the bundle's plyd.
 
 A C2 change bumps `C2_VERSION` and a C1 change `PROTOCOL_VERSION`, so an app and a plyd of different protocol versions
 refuse each other cleanly (ATTACH_REFUSED reason 1, `version_mismatch`) rather than misreading frames.

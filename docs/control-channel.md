@@ -260,8 +260,8 @@ pane another `pane.resume` is relaunching) into the same pane and terminal, from
 its `run/panes/<id>/launch.json`. The pane leaves `lost` at once (`pane.status`
 `starting`), and goes back to `lost` when the relaunch fails. An agent pane's launch
 spec is rebuilt through its adapter with the pane's `session_ref` as the session
-to resume (`claude --resume <id>`, `codex resume <thread>`), in the stored
-working directory and with the stored worktree option. A session that Claude Code
+to resume (`claude --resume <id>` in the stored working directory, `codex resume
+<thread>` in the pane's last one) and with the stored worktree option. A session that Claude Code
 runs in the background is opened with `claude attach` instead (`docs/agents.md`,
 **A Claude Code session in the background**). Without a session id, or
 when the CLI saved nothing of the session, the CLI starts afresh there, and a
@@ -271,7 +271,7 @@ default) plyd resumes the agent panes with a session at its start as well, so
 this method is for the panes whose resume failed and for a plyd with the
 setting off.
 Waits for a palette like `pane.create`. `spawn_failed` when `launch.json` is
-missing or unreadable, the directory is gone or the spawn fails;
+missing or unreadable or the spawn fails;
 `cli_not_found`, `cli_too_old` and `bad_request` as for `pane.create`. Returns
 the pane, which is `starting` (agents) or `idle` (shells) again.
 
@@ -359,8 +359,9 @@ to 4 s for them. It then stops serving, removes its sockets and exits. Without
 `lost` on the next start. The first shutdown request wins; SIGTERM, SIGINT and
 SIGHUP stop plyd the same way with `kill_panes: false`.
 
-The app has no command that sends it yet; `docs/development.md` (**Replacing a
-running plyd**) has the other ways to stop plyd.
+The app does not send it: its "Restart plyd" uses SIGTERM, which also stops a
+plyd of another protocol version. `docs/development.md` (**Replacing a running
+plyd**) has all ways to stop plyd.
 
 ### `usage.get`
 

@@ -34,6 +34,7 @@ printf 'launch pane=%s cwd=%s argv=%s\n' "$PLY_PANE_ID" "$cwd" "$args" >> "$HOME
 home=${CODEX_HOME:-$HOME/.codex}
 thread=${resume:-00000000-0000-7000-8000-$(printf '%012d' "$PLY_PANE_ID")}
 rollout=
+forked=
 if [ -n "$resume" ]; then
   rollout=$(find "$home/sessions" -name "rollout-*-$resume.jsonl" 2>/dev/null | head -n 1)
 fi
@@ -46,7 +47,7 @@ session() {
   dir="$home/sessions/$(date +%Y/%m/%d)"
   mkdir -p "$dir"
   rollout="$dir/rollout-$(date +%Y-%m-%dT%H-%M-%S)-$thread.jsonl"
-  record "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%S.000Z)\",\"ordinal\":0,\"type\":\"session_meta\",\"payload\":{\"id\":\"$thread\",\"session_id\":\"$thread\",\"cwd\":\"$cwd\",\"cli_version\":\"0.156.1\"}}"
+  record "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%S.000Z)\",\"ordinal\":0,\"type\":\"session_meta\",\"payload\":{\"id\":\"$thread\",\"session_id\":\"$thread\",\"cwd\":\"$cwd\",\"cli_version\":\"0.156.1\"$forked}}"
 }
 
 notify() {
@@ -64,7 +65,8 @@ while IFS= read -r line <&3; do
   [ "$rest" = "$line" ] && rest=
   case "$cmd" in
     session) session ;;
-    newthread) thread=$rest; session ;;
+    newthread) thread=$rest; forked=; session ;;
+    cd) forked=",\"source\":\"cli\",\"forked_from_id\":\"$thread\""; thread=${rest%% *}; cwd=${rest#* }; session ;;
     record) record "$rest" ;;
     turn) record "{\"type\":\"event_msg\",\"payload\":{\"type\":\"${rest%% *}\",\"turn_id\":\"${rest#* }\"}}" ;;
     notify) notify "${rest:-$thread}" ;;

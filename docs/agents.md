@@ -147,10 +147,15 @@ command becomes the argument of `ply-hook statusline`, and its other keys
 stands alone and prints nothing. Each run sends the payload Claude Code pipes in
 to plyd as a `StatusLine` envelope, for the plan usage in its `rate_limits`
 (see **Plan usage**), then runs the user's command through `/bin/sh -c` with
-the same payload and prints what it prints, exiting with its code. plyd takes a
-`StatusLine` envelope as plan usage only: it never reaches the pane, so a status
+the same payload and prints what it prints, exiting with its code. A
+`StatusLine` envelope is no activity of the pane, so a status
 line that refreshes every few seconds cannot hold the R17 quiet timer open
-(`a_status_line_report_is_live_usage_and_never_pane_activity`). A setting
+(`a_status_line_report_is_live_usage_and_never_pane_activity`). The pane reads
+one thing from it: `workspace.project_dir`, since `/cd` fires no hook but changes
+it. The pane then goes on in that directory, and `launch.json` names it from then
+on, without a worktree option (`AdapterSignal::Moved`,
+`a_status_line_tells_where_the_user_moved_the_session_and_nothing_else`). A
+worktree the agent enters changes `project_dir` as well, its own `cd` does not. A setting
 changed after the pane started applies from the pane's next start.
 
 The path of `ply-hook` is single-quoted for `sh`, which Claude Code runs hook
@@ -283,8 +288,14 @@ thread with its own rollout. The pane switches to it when a notify names a threa
 whose rollout exists (the title turn's never does), or when, within 5 s of an
 Enter, a new unclaimed rollout of the pane's directory appears; the session then
 binds to the new thread, `session_ref` follows it (so `pane.resume` resumes the
-current conversation), and the old plan's progress is dropped
-(`a_new_thread_rebinds_the_session_when_plyd_switches_files_or_a_notify_named_it`,
+current conversation), and the old plan's progress is dropped.
+Codex's `/cd` goes on in a fork: a rollout in the new directory whose
+`session_meta` names the bound thread as `forked_from_id` and has a string as
+`source` (a subagent's has an object). The pane follows it whatever its
+directory, looks for later threads there, can resume it at once, and is `idle`
+without waiting out the 3 s for a turn
+(`codex_a_cd_goes_on_as_a_fork_in_the_new_folder_and_starts_no_turn`,
+`a_new_thread_rebinds_the_session_when_plyd_switches_files_or_a_notify_named_it`,
 `codex_a_new_thread_rebinds_the_pane_and_resume_follows_it`).
 
 **The first notify can lie.** Codex runs a title-generation micro-turn in its
@@ -353,7 +364,7 @@ without buffering it (inline images can be that large).
 
 **Finding a pane's rollout.** Before any notify, the rollout is the newest file
 created at or after the pane's spawn whose `session_meta.cwd` equals the pane's
-working directory (`pick_rollout_by_cwd`). After a notify, it is the file whose
+working directory (`pick_rollout`). After a notify, it is the file whose
 name carries that notify's thread id (`rollout_thread_id`). A resumed pane
 follows only its own thread's file, wherever it is under `sessions/`, and two
 panes never follow the same file. `tail.rs` runs one std thread per Codex
@@ -370,7 +381,9 @@ tailer binds it, up to the first end of file, is the thread's past when the
 file is the resumed thread's or was created before the process (and so is a
 file read again from its start): the tailer sends those lines as history
 (`TailMsg::History`, `AgentEvent::RolloutHistory`), and the session takes the
-binding, the model, the directory and the plan from them but no turn. So a
+binding, the model, the plan and, for a thread picked inside Codex, the directory
+from them but no turn; a resumed thread's process runs where plyd started it
+(`a_resumed_threads_past_does_not_say_where_the_process_runs_now`). So a
 resumed pane does not replay every `task_started` and `task_complete` it ever
 had through the status machine, and a rollout whose last turn never completed
 (a pane lost mid-turn) resumes `idle`, not `running` for good with the
@@ -458,7 +471,7 @@ nothing else:
 |---|---|---|
 | `session_ref` | `session_id` of the first hook payload; a later SessionStart replaces it, except one with `source: "startup"` | the bound thread id |
 | `model` | `SessionStart.model` | `turn_context.model` |
-| `cwd` | `new_cwd` of CwdChanged, else the payload's `cwd` | `session_meta.cwd`, then `turn_context.cwd` |
+| `cwd` | `new_cwd` of CwdChanged, else the payload's `cwd`; the status line's `project_dir` when that changes | `session_meta.cwd`, then `turn_context.cwd` |
 | `worktree` | derived from `cwd` | derived from `cwd` |
 
 The worktree label is `<name>` when the working directory is at or below
@@ -679,11 +692,17 @@ relaunches one from its `launch.json` (`crates/daemon/src/panes/launch.rs`,
 `resume`); a resume that fails leaves its pane `lost` too:
 
 - **Claude Code**: `claude --settings … --resume <session_ref>` in the stored
-  working directory, with the stored `--worktree` option when there was one.
-- **Codex**: `codex -c … resume <session_ref>`; the new session starts bound to
-  that thread.
-- **An agent pane without a conversation** starts its CLI afresh in the same
-  directory and with the same worktree option, without the prompt it was
+  working directory, with the stored `--worktree` option when there was one. That
+  is where the pane was opened, or where `/cd` moved the session since
+  (`conversations_the_user_moved_resume_in_the_folder_they_moved_to`): Claude Code
+  finds a session from any directory, but goes on in the one it is started in.
+- **Codex**: `codex -c … resume <session_ref>` in the folder the pane was in
+  last, since Codex goes on where it is started, wherever its earlier turns ran;
+  the new session starts bound to that thread
+  (`a_codex_conversation_resumes_in_the_folder_it_worked_in_last`).
+- **An agent pane without a conversation** starts its CLI afresh, Claude Code in
+  the stored directory and Codex in the pane's last, with the same worktree
+  option and without the prompt it was
   created with. plyd knows this when the CLI never reported a session id.
   Claude Code reports one before the first prompt but saves nothing until then,
   so its `--resume` exits with "No conversation found"; plyd then starts a fresh
@@ -693,8 +712,9 @@ relaunches one from its `launch.json` (`crates/daemon/src/panes/launch.rs`,
   (`a_resume_refused_for_any_other_reason_leaves_its_message_in_the_pane`).
 - **A shell** reopens as a fresh login shell in its last directory (spec 11.3).
   Like an agent pane without a session id it does so at plyd's start without a
-  click, and stays `lost` only when that fails (the directory is gone, no
-  palette arrived).
+  click, and stays `lost` only when that fails (no palette arrived).
+
+When that directory was deleted, as a merged worktree is, the pane reopens in the nearest one above it that is still there.
 
 The settings file is regenerated with the current settings, and `launch.json`
 records the new spawn, so a pane resumes again after the next restart. The pane
@@ -772,7 +792,7 @@ The pane's task stops the process as `pane.close {kill:true}` does (SIGHUP,
 SIGKILL after 2 s), the pane turns `starting` with no `pane.exit` and no EXIT
 frame, the terminal is reset (RIS), and plyd relaunches it as `pane.resume`
 does: `claude --resume <session_ref>` or `codex resume <session_ref>`, in the
-stored directory and with the stored worktree option. It resumes a session the
+same directories and with the stored worktree option. It resumes a session the
 process took a prompt in (Claude Code's UserPromptSubmit, Codex's
 `task_started`), was launched to resume, or that goes on with an earlier
 conversation (a SessionStart with `source` `resume` or `fork`); an empty pane,

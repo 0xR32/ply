@@ -93,6 +93,7 @@ public final class AppModel: ObservableObject {
     /// The window has the keyboard, so the focused pane is being read.
     var watching = false { didSet { settleReading() } }
     @Published var notice: String?
+    @Published private(set) var restarting = false
     @Published var accounts: ClaudeAccounts?
     @Published var codex: CodexAccounts?
     @Published var recents: [(String, UInt64)] = []
@@ -106,12 +107,15 @@ public final class AppModel: ObservableObject {
     /// Panes are moving to their folders' screens, so `tabs` is out of date.
     private var placing = false
     private var entry: CGSize?
-    /// Each pane's folder, kept from when it was first known, so that an agent's `cd` moves nothing.
+    /// The folder each pane stands in; it changes only through `followed`, so that an agent's `cd` moves nothing in the middle of a turn.
     private(set) var homes: [PaneID: Home] = [:]
     /// The tab last shown of each folder.
     private var lastScreen: [String: UInt64] = [:]
     private var hintWork: DispatchWorkItem?
     private var pendingWork: DispatchWorkItem?
+    private var followWork: DispatchWorkItem?
+    /// The panes whose folder the user changed last, not their agent.
+    private var sent: Set<PaneID> = []
     private var leavingWork: DispatchWorkItem?
 
     public init(control: ControlClient, fontSize: Float) {
@@ -228,9 +232,14 @@ public final class AppModel: ObservableObject {
         tabZoomed = l.zoomed
         let before = infos
         infos = l.panes
-        for (id, p) in infos { if let was = before[id]?.status { note(p, was: was, at: UInt64(Date().timeIntervalSince1970)) } }
+        for (id, p) in infos {
+            guard let was = before[id] else { continue }
+            noteFolder(was, now: p.cwd)
+            note(p, was: was.status, at: UInt64(Date().timeIntervalSince1970))
+        }
         unread.formIntersection(infos.keys)
         closed.formIntersection(infos.keys)
+        sent.formIntersection(infos.keys)
         closings.removeAll { infos[$0.id] == nil }
         let hidden = closed.union(closings.map(\.id))
         tabs = tabs.map { $0.filter { !hidden.contains($0) } }
@@ -250,6 +259,27 @@ public final class AppModel: ObservableObject {
         }
         if let id = pendingFocus { focusPane(id) }
         settleCard()
+        followSoon()
+    }
+
+    /// Moves the panes that changed folders to their folder's screens, once no key names a place.
+    private func followSoon(after delay: Double = 0.5) {
+        followWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.placing || self.pending != nil || self.overview || self.form != nil { return self.followSoon() }
+                guard let homes = followed(self.layoutNow().tabs, homes: self.homes, infos: self.infos, shown: self.active, sent: self.sent, limit: maxPanesPerTab) else { return }
+                self.homes = homes
+                self.reload()
+            }
+        }
+        followWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func noteFolder(_ was: Pane, now cwd: String) {
+        if was.isSent(to: cwd) { sent.insert(was.id) } else if was.cwd != cwd { sent.remove(was.id) }
     }
 
     /// The images of a pane's prompts, kept while another tab is shown.
@@ -332,13 +362,15 @@ public final class AppModel: ObservableObject {
             infos[s.paneId]?.exitCode = s.exitCode
             if let was, let p = infos[s.paneId] { note(p, was: was, at: s.at) }
             settleCard()
+            followSoon()
             id = s.paneId
         case let .paneProgress(pid, progress):
             infos[pid]?.progress = progress
             id = pid
         case .paneMeta(let m):
             // It overtook the answer that names its pane.
-            guard infos[m.paneId] != nil else { return reload() }
+            guard let was = infos[m.paneId] else { return reload() }
+            noteFolder(was, now: m.cwd)
             infos[m.paneId]?.modelSeen = m.model
             infos[m.paneId]?.cwd = m.cwd
             infos[m.paneId]?.branch = m.branch
@@ -347,6 +379,7 @@ public final class AppModel: ObservableObject {
             infos[m.paneId]?.worktreeSeen = m.worktree ?? infos[m.paneId]?.worktreeSeen
             let tabs = layoutNow().tabs
             if settleHomes(tabs, infos), regrouped(tabs, homes: homes, limit: maxPanesPerTab) != nil { reload() }
+            followSoon(after: sent.contains(m.paneId) ? 0.1 : 0.5)
             id = m.paneId
         default:
             return
@@ -442,6 +475,7 @@ public final class AppModel: ObservableObject {
         let f = tabFocus.indices.contains(idx) ? tabFocus[idx] : 0
         hideOverview()
         setFocus(min(f, max(controllers.count - 1, 0)))
+        followSoon()
     }
 
     private func dropLeavingSoon() {
@@ -638,11 +672,36 @@ public final class AppModel: ObservableObject {
             switch r {
             case .success(let u): self?.show(notice: u.summary)
             case .failure(ControlError.refused(let e)) where e.code == .unknownMethod:
-                self?.show(notice: "⌘R works once plyd has restarted on this version of ply")
+                self?.show(notice: "⌘R works once you press Restart plyd, at the top right")
             case .failure(let e):
                 Log.warn("updating the panes failed: \(e)")
                 self?.show(notice: "Updating the panes failed: \(e)")
             }
+        }
+    }
+
+    /// Restarts plyd, after asking when that stops something.
+    func restartPlyd() {
+        guard !restarting else { return }
+        guard let stops = restartStops(allPanes) else { return restart() }
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
+        let ask = NSAlert()
+        ask.messageText = "Restart plyd?"
+        ask.informativeText = stops
+        ask.addButton(withTitle: "Restart")
+        ask.addButton(withTitle: "Cancel")
+        ask.beginSheetModal(for: window) { [weak self] answer in
+            if answer == .alertFirstButtonReturn { self?.restart() }
+        }
+    }
+
+    private func restart() {
+        restarting = true
+        background({ try Launcher.restartPlyd() }) { [weak self] r in
+            self?.restarting = false
+            guard case .failure(let e) = r else { return }
+            Log.warn("restarting plyd failed: \(e)")
+            self?.show(notice: "plyd did not restart: \(e)")
         }
     }
 

@@ -87,6 +87,43 @@ struct FoldersTests {
         #expect(try #require(regrouped(tabs([[1, 2, 3, 4], [5]]), homes: h, limit: 4)).map(\.paneIds) == [[2, 3, 4], [5, 1]])
     }
 
+    /// Screens: [1, 2] of api in view, [3, 4] of api and [5] of web behind it.
+    private func followed(_ now: [Pane], shown: Int = 0, sent: Set<PaneID> = []) -> [PaneID: String]? {
+        let known = homes(["api": [1, 2, 3, 4], "web": [5]])
+        let all = [1, 2, 3, 4].map { pane($0, "api") } + [pane(5, "web")]
+        return PlyKit.followed(tabs([[1, 2], [3, 4], [5]]), homes: known, infos: infos(all).merging(infos(now)) { $1 }, shown: shown, sent: sent, limit: 4)?.mapValues(\.name)
+    }
+
+    @Test func aPaneFollowsItsFolderOnceItsTurnIsOver() {
+        #expect(followed([]) == nil)
+        #expect(followed([pane(4, "web")]) == [1: "api", 2: "api", 3: "api", 4: "web", 5: "web"])
+        #expect(followed([pane(4, "web", .running)]) == nil, "not in the middle of a turn")
+        #expect(followed([pane(4, "web", .waitingPermission)]) == nil)
+        #expect(followed([pane(4, nil)]) == nil, "its new folder is not known yet")
+        #expect(followed([pane(4, "api", cwd: "/Users/example/code/x/sub")]) == nil, "the same project")
+    }
+
+    @Test func aPaneInViewStaysUntilAnotherScreenIsShown() {
+        #expect(followed([pane(2, "web")]) == nil)
+        #expect(followed([pane(2, "web")], shown: 1)?[2] == "web")
+        #expect(followed([pane(2, "web")], shown: 2)?[2] == "web", "also to the screen shown now, or two screens would never settle")
+        #expect(followed([pane(2, "web"), pane(4, "web")]) == [1: "api", 2: "api", 3: "api", 4: "web", 5: "web"], "2 does not hold 4 back")
+        #expect(followed([pane(5, "docs")], shown: 2)?[5] == "docs", "a pane alone only renames its folder")
+    }
+
+    @Test func aPaneTheUserSentAwayLeavesTheScreenInView() {
+        #expect(followed([pane(2, "web")], sent: [2])?[2] == "web")
+        #expect(followed([pane(2, "web", .running)], sent: [2])?[2] == "web", "also when the next prompt was faster")
+        #expect(followed([pane(1, "web"), pane(2, "web")], sent: [2]) == [1: "api", 2: "web", 3: "api", 4: "api", 5: "web"], "1 went there by itself")
+    }
+
+    @Test func onlyAnAgentAtRestIsSentByTheUser() {
+        #expect(pane(1, "api").isSent(to: "/Users/example/web"))
+        #expect(!pane(1, "api").isSent(to: pane(1, "api").cwd))
+        #expect(!pane(1, "api", .running).isSent(to: "/Users/example/web"), "the agent's own cd")
+        #expect(!pane(1, "api", cli: .shell).isSent(to: "/Users/example/web"))
+    }
+
     @Test func aPaneLeftAloneIsNoLongerGrown() throws {
         let out = try #require(regrouped(tabs([[2, 1], [3, 4, 5]], zoomed: true), homes: homes(["api": [2], "web": [1, 3, 4, 5]]), limit: 4))
         #expect(out.map(\.zoomed) == [false, true])

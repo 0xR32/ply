@@ -2,7 +2,7 @@ import AppKit
 import PlyKit
 import SwiftUI
 
-/// The bar: one item per folder with a cell for each of its panes, the "need you" pill and the accounts.
+/// The bar: one item per folder with a cell for each of its panes, the "need you" pill, the accounts and plyd's restart.
 struct TopBar: View {
     @ObservedObject var model: AppModel
     var trafficLights: Bool
@@ -28,6 +28,7 @@ struct TopBar: View {
             }
             WaitingPill(model: model)
             AccountButton(model: model)
+            RestartButton(model: model)
         }
         .padding(.leading, trafficLights ? Chrome.barLeading : 10)
         .padding(.trailing, 10)
@@ -338,10 +339,7 @@ struct AccountButton: View {
                             text: c.signingIn != nil ? "Signing in to Codex…" : c.current == nil ? "Codex signed out" : "Codex")
                     }
                 }
-                .padding(.horizontal, 9)
-                .frame(height: 24)
-                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
-                .contentShape(Rectangle())
+                .pill()
             }
             .buttonStyle(.plain)
             .help(([model.accounts?.current.map { "Claude: \(claudeWho($0))" }, model.codex?.current.map { "Codex: \(codexWho($0))" }].compactMap { $0 } + ["Accounts (⌘⇧A)"]).joined(separator: "\n"))
@@ -353,6 +351,33 @@ struct AccountButton: View {
             Circle().fill(Color(hex: dot)).frame(width: 6, height: 6)
             Text(text).font(.system(size: 11)).foregroundStyle(Color(hex: Chrome.text2)).fixedSize()
         }
+    }
+}
+
+struct RestartButton: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Button { model.restartPlyd() } label: {
+            Text(model.restarting ? "Restarting plyd…" : "Restart plyd")
+                .font(.system(size: 11))
+                .foregroundStyle(Color(hex: Chrome.text2))
+                .fixedSize()
+                .pill()
+        }
+        .buttonStyle(.plain)
+        .disabled(model.restarting)
+        .help("Starts plyd again, on this version of ply. Claude and Codex go on with their conversations.")
+    }
+}
+
+private extension View {
+    /// A quiet button's shape at the bar's right end.
+    func pill() -> some View {
+        padding(.horizontal, 9)
+            .frame(height: 24)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
     }
 }
 

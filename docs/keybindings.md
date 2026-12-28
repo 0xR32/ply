@@ -58,12 +58,13 @@ offer them yet.
 
 ## The mouse
 
-- **Folders and panes.** Every pane is on a screen of the folder it works in; one
-  that is not, such as an agent that moved to another project, goes there when ply
-  starts, and never while you work. The bar's folders stand in the order of their paths, as
+- **Folders and panes.** Every pane is on a screen of the folder it works in. An
+  agent that moved to another project takes its pane there once its turn is over;
+  one you are looking at stays until you go to another screen. When you move it
+  yourself with `/cd`, it goes there at once and you with it. The bar's folders stand in the order of their paths, as
   Finder sorts names and a parent before what is in it, whatever order they were
   opened in; a sign-in comes last. A folder keeps the path its first pane had when
-  plyd first knew its project, while a folder
+  it came to it, while a folder
   opened between others moves the ones after it on by a digit. A folder's own panes stay in
   the order of its screens, a new one last on its screen. A click on a folder's name in the bar goes to it, a
   click on one of its cells focuses that pane, and "+N", for the folder's other

@@ -48,6 +48,18 @@ func waitUntil(_ seconds: Double = 10, _ check: () -> Bool) -> Bool {
 
 @Suite(.serialized, .enabled(if: FileManager.default.isExecutableFile(atPath: plydBinary.path)))
 struct AgainstPlyd {
+    @Test func aStopEndsPlydForGoodAndLeavesTheRestToTheNext() throws {
+        let plyd = try LivePlyd()
+        defer { plyd.stop() }
+        let lock = plyd.home.appendingPathComponent("plyd.lock").path
+        #expect(Launcher.holder(of: lock) == plyd.process.processIdentifier)
+        try Launcher.stopPlyd(lock: lock)
+        #expect(Launcher.holder(of: lock) == nil)
+        #expect(waitUntil { !plyd.process.isRunning })
+        #expect(plyd.process.terminationStatus == 0, "else launchd would start it again by itself")
+        try Launcher.stopPlyd(lock: lock)
+    }
+
     @Test func aShellPaneRunsTypedInputAndExits() throws {
         let plyd = try LivePlyd()
         defer { plyd.stop() }

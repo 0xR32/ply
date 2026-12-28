@@ -704,6 +704,40 @@ fn codex_a_new_thread_rebinds_the_pane_and_resume_follows_it() {
 }
 
 #[test]
+fn codex_a_cd_goes_on_as_a_fork_in_the_new_folder_and_starts_no_turn() {
+    let mut e = env("cx-cd");
+    let (id, fake) = e.codex();
+    fake.send("session");
+    wait_session_ref(&mut e, id, &codex_thread(id));
+    let moved = std::fs::canonicalize(&e.sb.home).unwrap().join("moved");
+    std::fs::create_dir(&moved).unwrap();
+    e.type_raw(id, b"\r");
+    e.next(id, Running);
+    let fork = "00000000-0000-7000-8000-0000000000c1";
+    fake.send(&format!("cd {fork} {}", moved.display()));
+    let started = Instant::now();
+    e.next(id, Idle);
+    let folder = moved.to_str().unwrap();
+    let meta = e.c.wait_event(
+        WAIT,
+        |ev| matches!(ev, Event::PaneMeta(m) if m.pane_id == id && m.cwd == folder),
+    );
+    assert!(meta.is_some(), "at rest first, so that it is the user's");
+    assert!(
+        started.elapsed() < Duration::from_millis(2500),
+        "not only once the 3 s wait for a turn is over: {:?}",
+        started.elapsed()
+    );
+    wait_session_ref(&mut e, id, fork);
+
+    e.type_raw(id, b"\r");
+    e.next(id, Running);
+    let new = "00000000-0000-7000-8000-0000000000c2";
+    fake.send(&format!("newthread {new}"));
+    wait_session_ref(&mut e, id, new);
+}
+
+#[test]
 fn codex_osc9_approvals_questions_plans_and_turn_ends_move_the_pane() {
     let mut e = env("cx-osc9");
     let (id, fake) = e.codex();

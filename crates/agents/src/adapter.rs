@@ -167,6 +167,8 @@ pub enum AdapterSignal {
     Meta(SessionMeta),
     /// The session that just started goes on with an earlier one's conversation, so the CLI can resume it before it takes a prompt.
     Continues,
+    /// The session moved to this directory (Claude Code's `/cd`, or a worktree it entered), so it resumes there.
+    Moved(String),
     /// Whether work in the background or a scheduled wakeup will start another turn by itself, which stopping the process would lose; sent when it changes.
     Background(bool),
     /// Codex notify named this thread and the pane has no rollout yet: tail `rollout-*-<thread_id>.jsonl` if it exists (R28).

@@ -4,9 +4,10 @@
 //! plyd reads at most [`MAX_LINE_BYTES`] per line and gives a connection [`READ_TIMEOUT`] per line, so a stuck
 //! writer never holds a task for long. A line is decoded strictly (`deny_unknown_fields`, `v` checked, INV-10), then
 //! handed to its pane's task, which feeds it to the pane's agent session and state machine. A `StatusLine` envelope is
-//! plan usage, not a hook: it goes to [`crate::usage::UsageCache::status_line`] and never reaches a pane, so a status
-//! line refreshing every few seconds cannot hold R17's quiet timer open. It is taken from any pane id, 0 included, which
-//! is a Claude Code session outside ply reporting through `ply-hook statusline`. An envelope for an unknown pane, a
+//! plan usage first: it goes to [`crate::usage::UsageCache::status_line`] from any pane id, 0 included, which is a Claude
+//! Code session outside ply reporting through `ply-hook statusline`. Its pane then reads where the session's project is
+//! from it; it is no activity there, so a status line refreshing every few seconds cannot hold R17's quiet timer open.
+//! An envelope for an unknown pane, a
 //! shell pane or a pane of the other CLI is logged and dropped. Nothing is ever answered: the hook
 //! never waits on plyd and never decides anything for the CLI (INV-12, INV-14). The socket lives in the 0700 run
 //! directory, so only the user's own processes can reach it.
@@ -79,7 +80,11 @@ async fn deliver(shared: &Shared, envelope: HookEnvelope) {
             .usage
             .status_line(pane_id, &envelope.payload, unix_now())
             .await;
-        return;
+        // Each refresh of one from outside a Claude pane would be logged below.
+        let cli = shared.registry().entry(pane_id).map(|e| e.pane.cli);
+        if cli != Some(Cli::Claude) {
+            return;
+        }
     }
     let handle = {
         let reg = shared.registry();

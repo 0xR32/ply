@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use ply_agents::claude::settings::STATUS_LINE_EVENT;
 use ply_agents::{
     Adapter, AdapterSignal, AgentEvent, AgentSession, LaunchSpec, Refusal, StatusSignal, adapter,
 };
@@ -24,6 +25,7 @@ use tokio::sync::mpsc;
 
 use crate::branch;
 use crate::daemon::Shared;
+use crate::panes::launch;
 use crate::panes::rest::Rest;
 use crate::panes::state::{ProgressGate, StatusMachine, Step};
 use crate::tail::{TailMsg, TailOptions, Tailer};
@@ -167,9 +169,11 @@ impl Agent {
         self.reload_wanted = false;
     }
 
-    /// A C3 envelope for this pane (hook or notify); any hook also counts as activity for the quiet timer.
+    /// A C3 envelope for this pane (hook, notify or status line); any hook also counts as activity for the quiet timer.
     pub fn on_hook(&mut self, shared: &Arc<Shared>, envelope: &HookEnvelope, now: Instant) {
-        self.active_at = now;
+        if envelope.event.as_deref() != Some(STATUS_LINE_EVENT) {
+            self.active_at = now;
+        }
         self.on_event(shared, AgentEvent::Hook(envelope), now);
     }
 
@@ -284,6 +288,7 @@ impl Agent {
                 }
                 AdapterSignal::Background(background) => self.rest.on_background(background),
                 AdapterSignal::Continues => self.converse(shared),
+                AdapterSignal::Moved(cwd) => launch::moved(shared, self.pane_id, cwd),
                 AdapterSignal::Meta(meta) => {
                     let moved = shared.registry().set_meta(self.pane_id, &meta);
                     if let (true, Some(cwd)) = (moved, meta.cwd) {

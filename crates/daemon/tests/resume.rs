@@ -501,6 +501,127 @@ fn a_codex_pane_lost_mid_turn_resumes_idle_without_replaying_its_past_turns() {
 }
 
 #[test]
+fn a_codex_conversation_resumes_in_the_folder_it_worked_in_last() {
+    let sb = Sandbox::new("cx-dir");
+    install(&sb);
+    hook_program();
+    let mut plyd = sb.start();
+    let (mut c, ws) = sb.control();
+    let codex = create(&mut c, ws, json!({"cli": "codex", "cwd": sb.home}));
+    wait_status(&mut c, codex, PaneStatus::Idle, WAIT);
+    let fake = Fake::ready(&sb, codex);
+    let moved = std::fs::canonicalize(&sb.home).unwrap().join("moved");
+    std::fs::create_dir(&moved).unwrap();
+    fake.send("session");
+    fake.send(&format!(
+        "record {}",
+        json!({"type": "turn_context", "payload": {"cwd": moved}})
+    ));
+    wait_listed(&mut c, ws, codex, "cwd", &json!(moved));
+    keep_lost(&mut c);
+    drop(c);
+
+    let mut restart = || {
+        plyd.child.kill().unwrap();
+        plyd.child.wait().unwrap();
+        plyd = sb.start();
+        let (mut c, _) = sb.control();
+        c.call("pane.resume", json!({"pane_id": codex})).unwrap();
+        wait_status(&mut c, codex, PaneStatus::Idle, WAIT);
+        launches(&sb, "codex").last().cloned().unwrap()
+    };
+    let last = restart();
+    assert!(
+        last.contains(&format!("cwd={} ", moved.display())),
+        "{last}"
+    );
+    std::fs::remove_dir(&moved).unwrap();
+    let last = restart();
+    let nearest = moved.parent().unwrap();
+    assert!(
+        last.contains(&format!("cwd={} ", nearest.display())) && last.contains("resume "),
+        "a deleted folder does not keep the conversation from resuming: {last}"
+    );
+    let (mut c, _) = sb.control();
+    assert_eq!(listed(&mut c, ws, codex)["cwd"], json!(nearest));
+}
+
+#[test]
+fn conversations_the_user_moved_resume_in_the_folder_they_moved_to() {
+    let sb = Sandbox::new("rs-cd");
+    install(&sb);
+    hook_program();
+    let home = std::fs::canonicalize(&sb.home).unwrap();
+    let (repo, moved) = (home.join("repo"), home.join("moved"));
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::create_dir_all(moved.join("sub")).unwrap();
+    let mut plyd = sb.start();
+    let (mut c, ws) = sb.control();
+    let claude = create(
+        &mut c,
+        ws,
+        json!({"cli": "claude", "cwd": repo, "worktree": {"name": "feat-x"}}),
+    );
+    let codex = create(&mut c, ws, json!({"cli": "codex", "cwd": repo}));
+    for pane in [claude, codex] {
+        wait_listed(&mut c, ws, pane, "status", &json!("idle"));
+    }
+    let fake = Fake::ready(&sb, claude);
+    for project in [&repo, &moved] {
+        fake.send(&format!(
+            "statusline {}",
+            json!({"session_id": claude_session(claude), "cwd": project,
+                "workspace": {"current_dir": project, "project_dir": project}})
+        ));
+    }
+    wait_listed(&mut c, ws, claude, "cwd", &json!(moved));
+    let sub = moved.join("sub");
+    fake.hook(
+        "CwdChanged",
+        &claude_payload(claude, &sub, "CwdChanged", json!({})),
+    );
+    wait_listed(&mut c, ws, claude, "cwd", &json!(sub));
+
+    let fake = Fake::ready(&sb, codex);
+    fake.send("session");
+    let thread = json!(codex_thread(codex));
+    wait_listed(&mut c, ws, codex, "session_ref", &thread);
+    let (mut typing, _) = Data::attach(&sb.data_socket(), codex, 80, 24).unwrap();
+    typing.input(b"\r").unwrap();
+    wait_listed(&mut c, ws, codex, "status", &json!("running"));
+    let fork = "00000000-0000-7000-8000-0000000000c1";
+    fake.send(&format!("cd {fork} {}", moved.display()));
+    wait_listed(&mut c, ws, codex, "session_ref", &json!(fork));
+    drop(c);
+
+    for folder in [&moved, &home] {
+        if folder == &home {
+            std::fs::remove_dir_all(&moved).unwrap();
+        }
+        plyd.child.kill().unwrap();
+        plyd.child.wait().unwrap();
+        plyd = sb.start();
+        let mut c = Control::connect(&sb.control_socket()).unwrap();
+        for (pane, cli, resume) in [
+            (
+                claude,
+                "claude",
+                format!("--resume {}", claude_session(claude)),
+            ),
+            (codex, "codex", format!("resume {fork}")),
+        ] {
+            wait_listed(&mut c, ws, pane, "status", &json!("idle"));
+            let last = launches(&sb, cli).last().cloned().unwrap();
+            assert!(
+                last.contains(&format!("cwd={} ", folder.display())) && last.contains(&resume),
+                "{last}"
+            );
+            assert!(!last.contains("--worktree"), "{last}");
+        }
+    }
+}
+
+#[test]
 fn a_close_with_kill_during_a_resume_stops_the_resumed_process_and_closes_the_pane() {
     let sb = Sandbox::new("rs-kill");
     install(&sb);
